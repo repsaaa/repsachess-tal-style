@@ -17,7 +17,7 @@ npm run dev
 
 - Android APK: `npm run package:android` → `dist/repsachess-android-v0.1.2.apk` (debug-подпись; при установке APK вне Google Play Android может показать предупреждение о неизвестном источнике).
 - Windows: portable EXE временно снят с распространения после обнаружения `Trojan:Win32/Wacatac.B!ml` в сборке v0.1.1. Не скачивайте и не восстанавливайте старый v0.1.1 EXE; пока используйте веб-версию в Edge/Chrome.
-- Linux AppImage: `npm run package:linux` на Linux x64; сборка AppImage требует возможности создавать symlink.
+- Linux AppImage: GitHub Actions собирает `repsachess-linux.AppImage` для релиза на Linux x64. Локально `npm run package:linux` запускается на Linux x64; сборка требует возможности создавать symlink.
 
 APK проходит локальное сканирование Microsoft Defender и проверку подписи, однако запуск на физическом Android-устройстве здесь не проверен. Windows EXE отключён до проверки новой упаковки.
 
@@ -38,11 +38,11 @@ Stockfish.js поставляется под GPL-3.0; уведомление и 
 
 ## iPhone и iPad
 
-Отдельный IPA пока не собран: для него нужны macOS, Xcode и подпись Apple. На iPhone приложение можно установить как веб-приложение: откройте https://repsaaa.github.io/repsachess-tal-style/ в Safari, нажмите «Поделиться» → «На экран Домой» и включите «Открывать как веб-приложение». После первой загрузки доска и Stockfish работают локально; сервер не получает шахматную позицию.
+**Установка на iPhone/iPad:** откройте [repsachess в Safari](https://repsaaa.github.io/repsachess-tal-style/), нажмите **Поделиться → На экран Домой → Добавить**. Приложение появится на домашнем экране и после первой загрузки сможет работать офлайн; шахматная позиция остаётся на устройстве.
+
+Это веб-приложение PWA, а не файл IPA из App Store. Нативный IPA требует macOS, Xcode и подписи Apple; в доступном Windows-окружении он не собран.
 
 GitHub Pages сборка использует npm run build:pages и отдельную базу /repsachess-tal-style/.
-
-Для iPhone и iPad используйте Safari PWA по ссылке выше; IPA не собран. Проверочный сводный файл исходников остаётся локальным и не публикуется в релизах или архивах GitHub.
 
 ## Проверки
 
