@@ -2,6 +2,7 @@ import { Chess } from "chess.js";
 
 export const PIECE_VALUES = Object.freeze({ p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 });
 export const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+export const MAX_WDL_EXPECTED_SCORE_LOSS = 0.05;
 
 export function scoreToNumber(candidate) {
   if (candidate?.mate === undefined || candidate.mate === null) return Number(candidate?.cp || 0);
@@ -10,13 +11,16 @@ export function scoreToNumber(candidate) {
     : -100000 - candidate.mate * 100;
 }
 
-export function formatEvaluation(candidate) {
+export function formatEvaluation(candidate, sideToMove = "w") {
   if (!candidate) return "—";
+  const perspective = sideToMove === "b" ? -1 : 1;
   if (candidate.mate !== undefined && candidate.mate !== null) {
-    return candidate.mate > 0 ? "M" + candidate.mate : "−M" + Math.abs(candidate.mate);
+    const mate = Number(candidate.mate) * perspective;
+    return mate > 0 ? "M" + mate : "−M" + Math.abs(mate);
   }
-  const pawns = (Number(candidate.cp || 0) / 100).toFixed(2);
-  return candidate.cp > 0 ? "+" + pawns : candidate.cp < 0 ? "−" + Math.abs(Number(pawns)).toFixed(2) : "0.00";
+  const cp = Number(candidate.cp || 0) * perspective;
+  const pawns = (cp / 100).toFixed(2);
+  return cp > 0 ? "+" + pawns : cp < 0 ? "−" + Math.abs(Number(pawns)).toFixed(2) : "0.00";
 }
 
 export function materialByColor(game, color) {
@@ -115,12 +119,12 @@ export function evaluationLoss(best, candidate) {
   if (best.mate !== undefined && best.mate !== null) {
     if (best.mate > 0) {
       if (candidate.mate === undefined || candidate.mate === null || candidate.mate <= 0) return Infinity;
-      return Math.max(0, (best.mate - candidate.mate) * 100);
+      return Math.max(0, (candidate.mate - best.mate) * 100);
     }
-    if (candidate.mate !== undefined && candidate.mate !== null && candidate.mate < 0) {
-      return Math.max(0, (Math.abs(candidate.mate) - Math.abs(best.mate)) * 100);
+    if (best.mate < 0 && candidate.mate !== undefined && candidate.mate !== null && candidate.mate < 0) {
+      return Math.max(0, (Math.abs(best.mate) - Math.abs(candidate.mate)) * 100);
     }
-    return Infinity;
+    return 0;
   }
   if (candidate.mate !== undefined && candidate.mate !== null) {
     if (candidate.mate > 0) return 0;
@@ -129,14 +133,38 @@ export function evaluationLoss(best, candidate) {
   return Math.max(0, Number(best.cp || 0) - Number(candidate.cp || 0));
 }
 
+export function evaluationSafetyLimit(best, maxLoss = 50) {
+  const configuredLimit = Math.max(0, Number(maxLoss) || 0);
+  return Math.abs(Number(best?.cp || 0)) <= 100 && (best?.mate === undefined || best?.mate === null)
+    ? Math.min(configuredLimit, 35)
+    : configuredLimit;
+}
+
+function expectedScore(wdl) {
+  if (!Array.isArray(wdl) || wdl.length !== 3) return null;
+  const [wins, draws, losses] = wdl.map(Number);
+  const total = wins + draws + losses;
+  if (!Number.isFinite(total) || total <= 0) return null;
+  return (wins + draws / 2) / total;
+}
+
+export function wdlExpectedScoreLoss(best, candidate) {
+  const bestExpectedScore = expectedScore(best?.wdl);
+  const candidateExpectedScore = expectedScore(candidate?.wdl);
+  if (bestExpectedScore === null || candidateExpectedScore === null) return null;
+  return Math.max(0, bestExpectedScore - candidateExpectedScore);
+}
+
+export function isCandidateSafe(best, candidate, maxLoss = 50) {
+  if (evaluationLoss(best, candidate) > evaluationSafetyLimit(best, maxLoss)) return false;
+  const wdlLoss = wdlExpectedScoreLoss(best, candidate);
+  return wdlLoss === null || wdlLoss <= MAX_WDL_EXPECTED_SCORE_LOSS + 1e-9;
+}
+
 export function chooseCreativeCandidate(candidates, maxLoss = 50) {
   if (!Array.isArray(candidates) || candidates.length === 0) return null;
   const best = candidates.reduce((top, item) => scoreToNumber(item) > scoreToNumber(top) ? item : top, candidates[0]);
   if (best.mate !== undefined && best.mate !== null && best.mate < 0) return null;
-
-  const safeLimit = Math.abs(Number(best.cp || 0)) <= 100 && (best.mate === undefined || best.mate === null)
-    ? Math.min(maxLoss, 35)
-    : maxLoss;
 
   const eligible = candidates
     .filter((item) => item.uci && item.uci !== best.uci)
@@ -145,7 +173,7 @@ export function chooseCreativeCandidate(candidates, maxLoss = 50) {
       const creativity = creativeScore({ ...item, fen: best.fen, isBest: false });
       return { ...item, loss, creativity: creativity.score, signals: creativity.info };
     })
-    .filter((item) => item.loss <= safeLimit && item.creativity >= 35 && hasCreativeEvidence(item.signals))
+    .filter((item) => isCandidateSafe(best, item, maxLoss) && item.creativity >= 35 && hasCreativeEvidence(item.signals))
     .sort((a, b) => b.creativity - a.creativity || a.loss - b.loss);
 
   return eligible[0] || null;
@@ -158,7 +186,7 @@ function hasCreativeEvidence(signals) {
     (signals.captures >= 2 && signals.parsedPlies >= 6);
 }
 
-export function positionFromEditor(board, turn, rights, ep = "-") {
+export function positionFromEditor(board, turn, rights, ep = "-", halfmove = 0, fullmove = 1) {
   const rows = board.map((row) => {
     let empty = 0;
     let rowText = "";
@@ -180,7 +208,9 @@ export function positionFromEditor(board, turn, rights, ep = "-") {
     rights.k ? "k" : "",
     rights.q ? "q" : ""
   ].join("") || "-";
-  return rows.join("/") + " " + turn + " " + castling + " " + (ep || "-") + " 0 1";
+  const halfmoveClock = Number.isInteger(Number(halfmove)) && Number(halfmove) >= 0 ? Number(halfmove) : 0;
+  const fullmoveNumber = Number.isInteger(Number(fullmove)) && Number(fullmove) >= 1 ? Number(fullmove) : 1;
+  return rows.join("/") + " " + turn + " " + castling + " " + (ep || "-") + " " + halfmoveClock + " " + fullmoveNumber;
 }
 
 export function validatePositionFen(fen) {

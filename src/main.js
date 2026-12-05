@@ -2,8 +2,8 @@ import { Chess } from "chess.js";
 import {
   START_FEN,
   chooseCreativeCandidate,
-  evaluationLoss,
   formatEvaluation,
+  isCandidateSafe,
   positionFromEditor,
   readPrincipalVariation,
   validatePositionFen
@@ -186,7 +186,7 @@ function renderCandidates() {
       '<span class="candidate-number">' + String(index + 1).padStart(2, "0") + "</span>" +
       '<span class="candidate-san">' + escapeHtml(san) + "</span>" +
       '<span class="candidate-line">' + escapeHtml(readPrincipalVariation(fen, candidate.pv).slice(1, 5).join(" ")) + "</span>" +
-      '<span class="candidate-eval">' + escapeHtml(formatEvaluation(candidate)) + "</span>" +
+      '<span class="candidate-eval">' + escapeHtml(formatEvaluation(candidate, currentGame().turn())) + "</span>" +
       "</div>";
   }).join("") + "</div>";
 }
@@ -243,7 +243,7 @@ function editorMarkup() {
     '<div class="tool-section"><h3>Взятие на проходе</h3><input class="text-field" id="editor-ep" maxlength="2" placeholder="—" value="' +
     escapeHtml(editor.ep === "-" ? "" : editor.ep) + '"><p class="field-hint">Например, e3</p></div>' +
     '<div class="tool-section"><h3>FEN</h3><input class="text-field" id="editor-fen" value="' +
-    escapeHtml(positionFromEditor(editor.board, editor.turn, editor.rights, editor.ep)) + '">' +
+    escapeHtml(positionFromEditor(editor.board, editor.turn, editor.rights, editor.ep, editor.halfmove, editor.fullmove)) + '">' +
     '<button class="subtle-button full-width" data-action="load-fen">Загрузить FEN</button></div>' +
     (editor.error ? '<p class="inline-error">' + escapeHtml(editor.error) + "</p>" : "") +
     '<button class="primary-button full-width" data-action="analyze-position">Применить и анализировать</button></div></div></section></div>';
@@ -283,7 +283,7 @@ function render() {
   const turn = game.turn() === "w" ? "Ход белых" : "Ход чёрных";
   const height = scoreToHeight(state.best);
   const sideToMove = game.turn();
-  const evalText = formatEvaluation(state.best);
+  const evalText = formatEvaluation(state.best, currentGame().turn());
   const path = currentPath();
   const branches = state.current.children;
   const errorState = state.engineStatus.toLowerCase().includes("ошиб") || state.engineStatus.toLowerCase().includes("недост");
@@ -321,12 +321,12 @@ function render() {
     '<aside class="analysis-column"><section class="recommendation-card"><div class="panel-heading"><div><p class="eyebrow">RECOMMENDATION</p><h2>Подсказки</h2></div><button class="icon-button compact" data-action="open-settings" title="Настройки">⚙</button></div>',
     '<div class="recommendation-item best-item"><span class="recommendation-label"><span class="legend-dot blue-dot"></span>Лучший ход</span>',
     '<strong class="recommendation-move">' + escapeHtml(state.best ? moveSan(currentFen(), state.best.uci) : "—") + '</strong>',
-    '<span class="recommendation-eval">' + escapeHtml(formatEvaluation(state.best)) + " · Stockfish</span></div>",
+    '<span class="recommendation-eval">' + escapeHtml(formatEvaluation(state.best, currentGame().turn())) + " · Stockfish</span></div>",
     (state.creative && state.creative.uci !== state.best?.uci ?
       '<div class="recommendation-item creative-item"><span class="recommendation-label"><span class="legend-dot violet-dot"></span>Творческий ход</span>' +
       '<strong class="recommendation-move">' + escapeHtml(moveSan(currentFen(), state.creative.uci)) +
       (state.creative.creativity >= 70 ? ' <span class="brilliant-mark">‼</span>' : "") + '</strong>' +
-      '<span class="recommendation-eval">' + escapeHtml(formatEvaluation(state.creative)) + " · repsachess " + state.creative.creativity + "/100</span></div>" :
+      '<span class="recommendation-eval">' + escapeHtml(formatEvaluation(state.creative, currentGame().turn())) + " · repsachess " + state.creative.creativity + "/100</span></div>" :
       '<div class="creative-empty"><span class="legend-dot violet-dot"></span><span>Для этой позиции нет безопасной творческой альтернативы.</span></div>'),
     '<div class="recommendation-footer"><span>Сторона хода</span><strong>' + turn + "</strong></div></section>",
     '<section class="candidates-card"><div class="panel-heading"><div><p class="eyebrow">MULTIPV</p><h2>Линии анализа</h2></div><span class="depth-tag">' + (state.candidates[0]?.depth || "—") + " ply</span></div>",
@@ -378,7 +378,7 @@ function analyzeCurrent() {
       lastUiUpdate = now;
       state.candidates = lines.map((line) => ({ ...line, fen }));
       state.best = state.candidates[0] || null;
-      state.creative = chooseCreativeCandidate(state.candidates, state.maxLoss);
+      state.creative = null;
       state.engineStatus = "Глубина " + (lines[0]?.depth || 0) + " · Stockfish 19 Lite";
       render();
     },
@@ -386,9 +386,10 @@ function analyzeCurrent() {
       if (state.current?.fen !== fen) return;
       state.candidates = lines.map((line) => ({ ...line, fen }));
       state.best = state.candidates[0] || null;
-      state.creative = chooseCreativeCandidate(state.candidates, state.maxLoss);
-      if (state.creative) {
-        verifyCreativeCandidate(fen, state.best, state.creative);
+      const creative = chooseCreativeCandidate(state.candidates, state.maxLoss);
+      state.creative = null;
+      if (creative) {
+        verifyCreativeCandidate(fen, state.best, creative);
         return;
       }
       state.engineStatus = "Готово · глубина " + (lines[0]?.depth || 0);
@@ -405,12 +406,14 @@ function analyzeCurrent() {
 
 function verifyCreativeCandidate(fen, best, candidate) {
   state.verifying = true;
+  state.creative = null;
   state.engineStatus = "Проверяем творческий ход…";
   render();
+  const verificationDepth = Math.min(20, state.engineDepth + 2);
   engine.requestAnalysis({
     fen,
     multipv: 1,
-    depth: Math.min(20, state.engineDepth + 2),
+    depth: verificationDepth,
     rootMove: candidate.uci,
     onUpdate: (lines) => {
       if (state.current?.fen !== fen || !lines[0]) return;
@@ -418,16 +421,44 @@ function verifyCreativeCandidate(fen, best, candidate) {
     },
     onComplete: (lines) => {
       if (state.current?.fen !== fen) return;
-      const refined = lines[0] ? { ...candidate, ...lines[0], fen, creativity: candidate.creativity } : candidate;
-      if (evaluationLoss(best, refined) <= state.maxLoss) {
-        state.creative = refined;
-        state.engineStatus = "Готово · ход проверен";
-      } else {
+      if (!lines[0]) {
         state.creative = null;
+        state.verifying = false;
         state.engineStatus = "Готово · творческий ход отклонён";
+        render();
+        return;
       }
-      state.verifying = false;
-      render();
+      const refinedCandidate = { ...candidate, ...lines[0], fen, creativity: candidate.creativity };
+      engine.requestAnalysis({
+        fen,
+        multipv: 1,
+        depth: verificationDepth,
+        rootMove: best.uci,
+        onUpdate: (bestLines) => {
+          if (state.current?.fen !== fen || !bestLines[0]) return;
+          state.engineStatus = "Сверяем лучший ход · глубина " + bestLines[0].depth;
+        },
+        onComplete: (bestLines) => {
+          if (state.current?.fen !== fen) return;
+          const refinedBest = bestLines[0] ? { ...best, ...bestLines[0], fen } : null;
+          if (refinedBest && isCandidateSafe(refinedBest, refinedCandidate, state.maxLoss)) {
+            state.creative = refinedCandidate;
+            state.engineStatus = "Готово · ход проверен";
+          } else {
+            state.creative = null;
+            state.engineStatus = "Готово · творческий ход отклонён";
+          }
+          state.verifying = false;
+          render();
+        },
+        onError: () => {
+          if (state.current?.fen !== fen) return;
+          state.creative = null;
+          state.verifying = false;
+          state.engineStatus = "Готово · повторная проверка не удалась";
+          render();
+        }
+      });
     },
     onError: () => {
       if (state.current?.fen !== fen) return;
@@ -462,6 +493,8 @@ function openEditor() {
       q: rightsString.includes("q")
     },
     ep: fields[3] && fields[3] !== "-" ? fields[3] : "",
+    halfmove: Number(fields[4] || 0),
+    fullmove: Number(fields[5] || 1),
     tray: null,
     source: null,
     error: ""
@@ -473,7 +506,7 @@ function openEditor() {
 
 function editorFen() {
   const ep = state.editor.ep?.trim() || "-";
-  return positionFromEditor(state.editor.board, state.editor.turn, state.editor.rights, ep);
+  return positionFromEditor(state.editor.board, state.editor.turn, state.editor.rights, ep, state.editor.halfmove, state.editor.fullmove);
 }
 
 function loadEditorFen(value) {
@@ -488,6 +521,8 @@ function loadEditorFen(value) {
       k: rights.includes("k"), q: rights.includes("q")
     };
     state.editor.ep = fields[3] === "-" ? "" : fields[3];
+    state.editor.halfmove = Number(fields[4] || 0);
+    state.editor.fullmove = Number(fields[5] || 1);
     state.editor.error = "";
     render();
   } catch (error) {
@@ -593,6 +628,9 @@ function handleEditorSquare(square) {
 
   if (editor.tray === "erase") {
     editor.board[row][file] = null;
+    editor.ep = "";
+    editor.halfmove = 0;
+    editor.fullmove = 1;
     editor.source = null;
     editor.error = "";
     render();
@@ -601,6 +639,9 @@ function handleEditorSquare(square) {
 
   if (editor.tray) {
     editor.board[row][file] = { type: editor.tray.type, color: editor.tray.color };
+    editor.ep = "";
+    editor.halfmove = 0;
+    editor.fullmove = 1;
     editor.error = "";
     render();
     return;
@@ -614,6 +655,9 @@ function handleEditorSquare(square) {
     } else {
       editor.board[row][file] = editor.board[fromRow][fromFile];
       editor.board[fromRow][fromFile] = null;
+      editor.ep = "";
+      editor.halfmove = 0;
+      editor.fullmove = 1;
       editor.source = null;
       editor.error = "";
     }
@@ -674,6 +718,9 @@ function handleAction(action) {
   if (action === "editor-clear") {
     state.editor.board = Array.from({ length: 8 }, () => Array(8).fill(null));
     state.editor.rights = { K: false, Q: false, k: false, q: false };
+    state.editor.ep = "";
+    state.editor.halfmove = 0;
+    state.editor.fullmove = 1;
     state.editor.source = null;
     state.editor.error = "";
     return render();
@@ -683,6 +730,8 @@ function handleAction(action) {
     state.editor.turn = "w";
     state.editor.rights = { K: true, Q: true, k: true, q: true };
     state.editor.ep = "";
+    state.editor.halfmove = 0;
+    state.editor.fullmove = 1;
     state.editor.source = null;
     state.editor.error = "";
     return render();

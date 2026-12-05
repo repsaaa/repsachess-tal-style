@@ -68,18 +68,25 @@ internal static class RepsaChessLauncher
         string browser = FindBrowser();
         string profile = Path.Combine(Path.GetTempPath(), "repsachess-browser-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(profile);
-
-        ProcessStartInfo start = new ProcessStartInfo();
-        start.FileName = browser;
-        start.Arguments = "--app=\"" + url + "\" --no-first-run --disable-background-mode --disable-background-networking" +
-            " --user-data-dir=\"" + profile + "\"";
-        start.WorkingDirectory = Path.GetTempPath();
-        start.UseShellExecute = false;
-
-        using (Process window = Process.Start(start))
+        try
         {
-            if (window == null) throw new InvalidOperationException("The browser did not start.");
-            window.WaitForExit();
+            ProcessStartInfo start = new ProcessStartInfo();
+            start.FileName = browser;
+            start.Arguments = "--app=\"" + url + "\" --no-first-run --disable-background-mode --disable-background-networking" +
+                " --user-data-dir=\"" + profile + "\"";
+            start.WorkingDirectory = Path.GetTempPath();
+            start.UseShellExecute = false;
+
+            using (Process window = Process.Start(start))
+            {
+                if (window == null) throw new InvalidOperationException("The browser did not start.");
+                window.WaitForExit();
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(profile, true); }
+            catch { }
         }
 
         if (server != null) server.Stop();

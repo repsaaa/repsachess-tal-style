@@ -57,6 +57,7 @@ export class UciEngine {
     if (line === "uciok") {
       this.worker.postMessage("setoption name Threads value 1");
       this.worker.postMessage("setoption name Hash value 64");
+      this.worker.postMessage("setoption name UCI_ShowWDL value true");
       this.worker.postMessage("isready");
       return;
     }

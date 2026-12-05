@@ -3,9 +3,11 @@ import assert from "node:assert/strict";
 import { Chess } from "chess.js";
 import {
   chooseCreativeCandidate,
+  evaluationSafetyLimit,
   evaluationLoss,
   formatEvaluation,
   inspectLine,
+  isCandidateSafe,
   positionFromEditor,
   readPrincipalVariation,
   validatePositionFen
@@ -28,6 +30,36 @@ test("formats centipawn and mate evaluations from the side-to-move perspective",
   assert.equal(formatEvaluation({ cp: 0 }), "0.00");
   assert.equal(formatEvaluation({ mate: 3 }), "M3");
   assert.equal(formatEvaluation({ mate: -4 }), "−M4");
+  assert.equal(formatEvaluation({ cp: 82 }, "b"), "−0.82");
+  assert.equal(formatEvaluation({ mate: 3 }, "b"), "−M3");
+  assert.equal(formatEvaluation({ mate: -4 }, "b"), "M4");
+});
+
+test("mate-distance loss prefers faster wins and slower losses", () => {
+  assert.equal(evaluationLoss({ mate: 3 }, { mate: 2 }), 0);
+  assert.equal(evaluationLoss({ mate: 3 }, { mate: 5 }), 200);
+  assert.equal(evaluationLoss({ mate: -3 }, { mate: -5 }), 0);
+  assert.equal(evaluationLoss({ mate: -3 }, { mate: -2 }), 100);
+  assert.equal(evaluationLoss({ mate: 3 }, { cp: 250, mate: null }), Infinity);
+  assert.equal(evaluationLoss({ mate: -3 }, { cp: -250, mate: null }), 0);
+});
+
+test("deeper safety uses the same reduced limit for near-equal positions", () => {
+  const best = { cp: 80, mate: null };
+  const creative = { cp: 40, mate: null };
+  assert.equal(evaluationSafetyLimit(best, 50), 35);
+  assert.equal(isCandidateSafe(best, creative, 50), false);
+  assert.equal(evaluationSafetyLimit({ cp: 150, mate: null }, 50), 50);
+  assert.equal(isCandidateSafe({ cp: 150, mate: null }, { cp: 100, mate: null }, 50), true);
+});
+
+test("WDL reduces the safety allowance when both lines have probabilities", () => {
+  const best = { cp: 80, mate: null, wdl: [500, 300, 200] };
+  const withinGuard = { cp: 50, mate: null, wdl: [450, 300, 250] };
+  const outsideGuard = { cp: 50, mate: null, wdl: [440, 300, 260] };
+  assert.equal(isCandidateSafe(best, withinGuard, 50), true);
+  assert.equal(isCandidateSafe(best, outsideGuard, 50), false);
+  assert.equal(isCandidateSafe(best, { cp: 50, mate: null }, 50), true);
 });
 
 test("converts a legal UCI principal variation to SAN", () => {
@@ -84,6 +116,8 @@ test("builds a full FEN from an editor board and validates both kings", () => {
   const game = new Chess();
   const fen = positionFromEditor(game.board(), "w", { K: true, Q: true, k: true, q: true }, "-");
   assert.equal(fen, game.fen());
+  assert.equal(positionFromEditor(game.board(), "b", { K: true, Q: true, k: true, q: true }, "e3", 17, 42),
+    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq e3 17 42");
   assert.equal(validatePositionFen(fen).fen(), game.fen());
   assert.throws(() => validatePositionFen("8/8/8/8/8/8/8/8 w - - 0 1"), /king/i);
 });
