@@ -204,17 +204,6 @@ export function chooseCreativeCandidate(candidates, maxLoss = 50) {
   return eligible[0] || null;
 }
 
-export function validateCreativeCandidate(candidates, candidateUci, maxLoss = 50) {
-  if (!Array.isArray(candidates) || candidates.length === 0) return { best: null, creative: null };
-  const best = candidates.reduce((top, item) => scoreToNumber(item) > scoreToNumber(top) ? item : top, candidates[0]);
-  const creative = candidates.find((item) => item.uci === candidateUci) || null;
-  if (!creative || creative.uci === best.uci || (best.mate !== undefined && best.mate !== null && best.mate < 0) ||
-      !isCandidateSafe(best, creative, maxLoss)) {
-    return { best, creative: null };
-  }
-  return { best, creative };
-}
-
 function hasCreativeEvidence(signals) {
   return signals.materialLoss >= 1 ||
     signals.promotions > 0 ||

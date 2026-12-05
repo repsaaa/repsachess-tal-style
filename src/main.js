@@ -7,7 +7,6 @@ import {
   getPositionOutcome,
   positionFromEditor,
   readPrincipalVariation,
-  validateCreativeCandidate,
   validatePositionFen
 } from "./core.js";
 import { UciEngine } from "./uciEngine.js";
@@ -439,7 +438,7 @@ function analyzeCurrent() {
       const creative = chooseCreativeCandidate(state.candidates, state.maxLoss);
       state.creative = null;
       if (creative) {
-        verifyCreativeCandidate(fen, creative, claimNotice);
+        verifyCreativeCandidate(fen, claimNotice);
         return;
       }
       state.engineStatus = claimNotice + (isCheck ? "Шах · глубина " : "Готово · глубина ") + (lines[0]?.depth || 0);
@@ -454,7 +453,7 @@ function analyzeCurrent() {
   });
 }
 
-function verifyCreativeCandidate(fen, candidate, statusPrefix = "") {
+function verifyCreativeCandidate(fen, statusPrefix = "") {
   state.verifying = true;
   state.creative = null;
   state.engineStatus = statusPrefix + "Проверяем творческий ход…";
@@ -478,15 +477,11 @@ function verifyCreativeCandidate(fen, candidate, statusPrefix = "") {
         return;
       }
       const refinedLines = lines.map((line) => ({ ...line, fen }));
-      const { best: refinedBest, creative: refinedCreative } = validateCreativeCandidate(
-        refinedLines,
-        candidate.uci,
-        state.maxLoss
-      );
       state.candidates = refinedLines;
-      state.best = refinedBest;
+      state.best = refinedLines[0] || null;
+      const refinedCreative = chooseCreativeCandidate(refinedLines, state.maxLoss);
       if (refinedCreative) {
-        state.creative = { ...refinedCreative, creativity: candidate.creativity, signals: candidate.signals };
+        state.creative = refinedCreative;
         state.engineStatus = statusPrefix + "Ход проверен";
       } else {
         state.creative = null;

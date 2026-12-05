@@ -106,6 +106,9 @@ dependencies {
 tasks.register("copyWebApp", Copy) {
     from("$rootDir/../dist/app")
     into("$projectDir/src/main/assets")
+    doFirst {
+        delete("$projectDir/src/main/assets")
+    }
 }
 
 tasks.named("preBuild").configure {
@@ -2618,6 +2621,7 @@ const appDirectory = path.join(root, "dist", "app");
 const stage = path.join(root, "release", "windows-browser");
 const launcher = path.join(stage, "repsachess-windows.exe");
 const destination = path.join(root, "dist", "repsachess-windows.exe");
+const version = require(path.join(root, "package.json")).version;
 const windowsRoot = process.env.WINDIR || "C:\\Windows";
 const compilerCandidates = [
   path.join(windowsRoot, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe"),
@@ -2630,6 +2634,17 @@ if (!fs.existsSync(path.join(appDirectory, "index.html"))) {
   throw new Error("Run the web build before packaging Windows.");
 }
 fs.mkdirSync(stage, { recursive: true });
+const assemblyInfo = path.join(stage, "AssemblyInfo.cs");
+fs.writeFileSync(assemblyInfo, [
+  "using System.Reflection;",
+  '[assembly: AssemblyTitle("repsachess")]',
+  '[assembly: AssemblyProduct("repsachess")]',
+  '[assembly: AssemblyDescription("Local chess analysis assistant")]',
+  '[assembly: AssemblyCompany("repsachess")]',
+  '[assembly: AssemblyVersion("' + version + '.0")]',
+  '[assembly: AssemblyFileVersion("' + version + '.0")]',
+  '[assembly: AssemblyInformationalVersion("' + version + '")]'
+].join("\n"), "utf8");
 
 function collectFiles(directory, prefix = "") {
   return fs.readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
@@ -2649,11 +2664,12 @@ const args = [
   "/optimize+",
   "/out:" + launcher,
   "/reference:" + path.join(framework, "System.Windows.Forms.dll"),
-  source
+  source,
+  assemblyInfo
 ];
 for (const file of collectFiles(appDirectory)) {
   const token = Buffer.from(file.relative, "utf8").toString("base64url");
-  args.splice(args.length - 1, 0, "/resource:" + file.fullPath + ",repsachess.asset." + token);
+  args.splice(args.length - 2, 0, "/resource:" + file.fullPath + ",repsachess.asset." + token);
 }
 const compile = spawnSync(compiler, args, { cwd: root, stdio: "inherit" });
 if (compile.error) throw compile.error;
@@ -3049,17 +3065,6 @@ export function chooseCreativeCandidate(candidates, maxLoss = 50) {
   return eligible[0] || null;
 }
 
-export function validateCreativeCandidate(candidates, candidateUci, maxLoss = 50) {
-  if (!Array.isArray(candidates) || candidates.length === 0) return { best: null, creative: null };
-  const best = candidates.reduce((top, item) => scoreToNumber(item) > scoreToNumber(top) ? item : top, candidates[0]);
-  const creative = candidates.find((item) => item.uci === candidateUci) || null;
-  if (!creative || creative.uci === best.uci || (best.mate !== undefined && best.mate !== null && best.mate < 0) ||
-      !isCandidateSafe(best, creative, maxLoss)) {
-    return { best, creative: null };
-  }
-  return { best, creative };
-}
-
 function hasCreativeEvidence(signals) {
   return signals.materialLoss >= 1 ||
     signals.promotions > 0 ||
@@ -3153,7 +3158,6 @@ import {
   getPositionOutcome,
   positionFromEditor,
   readPrincipalVariation,
-  validateCreativeCandidate,
   validatePositionFen
 } from "./core.js";
 import { UciEngine } from "./uciEngine.js";
@@ -3585,7 +3589,7 @@ function analyzeCurrent() {
       const creative = chooseCreativeCandidate(state.candidates, state.maxLoss);
       state.creative = null;
       if (creative) {
-        verifyCreativeCandidate(fen, creative, claimNotice);
+        verifyCreativeCandidate(fen, claimNotice);
         return;
       }
       state.engineStatus = claimNotice + (isCheck ? "Шах · глубина " : "Готово · глубина ") + (lines[0]?.depth || 0);
@@ -3600,7 +3604,7 @@ function analyzeCurrent() {
   });
 }
 
-function verifyCreativeCandidate(fen, candidate, statusPrefix = "") {
+function verifyCreativeCandidate(fen, statusPrefix = "") {
   state.verifying = true;
   state.creative = null;
   state.engineStatus = statusPrefix + "Проверяем творческий ход…";
@@ -3624,15 +3628,11 @@ function verifyCreativeCandidate(fen, candidate, statusPrefix = "") {
         return;
       }
       const refinedLines = lines.map((line) => ({ ...line, fen }));
-      const { best: refinedBest, creative: refinedCreative } = validateCreativeCandidate(
-        refinedLines,
-        candidate.uci,
-        state.maxLoss
-      );
       state.candidates = refinedLines;
-      state.best = refinedBest;
+      state.best = refinedLines[0] || null;
+      const refinedCreative = chooseCreativeCandidate(refinedLines, state.maxLoss);
       if (refinedCreative) {
-        state.creative = { ...refinedCreative, creativity: candidate.creativity, signals: candidate.signals };
+        state.creative = refinedCreative;
         state.engineStatus = statusPrefix + "Ход проверен";
       } else {
         state.creative = null;
@@ -4560,7 +4560,6 @@ import {
   isCandidateSafe,
   positionFromEditor,
   readPrincipalVariation,
-  validateCreativeCandidate,
   validatePositionFen
 } from "../src/core.js";
 import { parseInfoLine } from "../src/uciEngine.js";
@@ -4682,25 +4681,23 @@ test("selects a tactical third candidate inside the safety limit", () => {
   assert.equal(chooseCreativeCandidate([candidates[0], overLimitTactic], 50), null);
 });
 
-test("rechecks creative safety against the strongest move from deeper MultiPV", () => {
-  const lines = [
-    { uci: "e2e4", cp: 140, mate: null },
-    { uci: "d2d4", cp: 160, mate: null },
-    { uci: "b1c3", cp: 100, mate: null }
+test("reselects safe creative moves from deeper MultiPV and recomputes their tactics", () => {
+  const fen = "4k3/8/8/8/8/8/8/KR6 w - - 0 1";
+  const refined = [
+    { fen, uci: "b1b2", cp: 160, mate: null, pv: "b1b2 e8d8" },
+    { fen, uci: "b1a1", cp: 100, mate: null, pv: "b1a1 e8d8" },
+    { fen, uci: "b1b8", cp: 125, mate: null, pv: "b1b8 e8f7 b8b7 f7e6" }
   ];
-  const rejected = validateCreativeCandidate(lines, "b1c3", 50);
-  assert.equal(rejected.best.uci, "d2d4");
-  assert.equal(rejected.creative, null);
+  const selected = chooseCreativeCandidate(refined, 50);
+  assert.equal(selected?.uci, "b1b8");
+  assert.equal(selected?.loss, 35);
+  assert.equal(selected?.signals.checks, 2);
 
-  const accepted = validateCreativeCandidate([
-    lines[1],
-    { uci: "b1c3", cp: 125, mate: null }
-  ], "b1c3", 50);
-  assert.equal(accepted.best.uci, "d2d4");
-  assert.equal(accepted.creative.uci, "b1c3");
-
-  assert.equal(validateCreativeCandidate(lines, "d2d4", 50).creative, null);
-  assert.equal(validateCreativeCandidate(lines, "g1f3", 50).creative, null);
+  const staleTactic = chooseCreativeCandidate([
+    refined[0],
+    { ...refined[2], cp: 150, pv: "b1b8 e8d8" }
+  ], 50);
+  assert.equal(staleTactic, null);
 });
 
 test("ignores quiet alternatives and isolated checks as creative recommendations", () => {

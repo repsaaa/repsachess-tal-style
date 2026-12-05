@@ -12,7 +12,6 @@ import {
   isCandidateSafe,
   positionFromEditor,
   readPrincipalVariation,
-  validateCreativeCandidate,
   validatePositionFen
 } from "../src/core.js";
 import { parseInfoLine } from "../src/uciEngine.js";
@@ -134,25 +133,23 @@ test("selects a tactical third candidate inside the safety limit", () => {
   assert.equal(chooseCreativeCandidate([candidates[0], overLimitTactic], 50), null);
 });
 
-test("rechecks creative safety against the strongest move from deeper MultiPV", () => {
-  const lines = [
-    { uci: "e2e4", cp: 140, mate: null },
-    { uci: "d2d4", cp: 160, mate: null },
-    { uci: "b1c3", cp: 100, mate: null }
+test("reselects safe creative moves from deeper MultiPV and recomputes their tactics", () => {
+  const fen = "4k3/8/8/8/8/8/8/KR6 w - - 0 1";
+  const refined = [
+    { fen, uci: "b1b2", cp: 160, mate: null, pv: "b1b2 e8d8" },
+    { fen, uci: "b1a1", cp: 100, mate: null, pv: "b1a1 e8d8" },
+    { fen, uci: "b1b8", cp: 125, mate: null, pv: "b1b8 e8f7 b8b7 f7e6" }
   ];
-  const rejected = validateCreativeCandidate(lines, "b1c3", 50);
-  assert.equal(rejected.best.uci, "d2d4");
-  assert.equal(rejected.creative, null);
+  const selected = chooseCreativeCandidate(refined, 50);
+  assert.equal(selected?.uci, "b1b8");
+  assert.equal(selected?.loss, 35);
+  assert.equal(selected?.signals.checks, 2);
 
-  const accepted = validateCreativeCandidate([
-    lines[1],
-    { uci: "b1c3", cp: 125, mate: null }
-  ], "b1c3", 50);
-  assert.equal(accepted.best.uci, "d2d4");
-  assert.equal(accepted.creative.uci, "b1c3");
-
-  assert.equal(validateCreativeCandidate(lines, "d2d4", 50).creative, null);
-  assert.equal(validateCreativeCandidate(lines, "g1f3", 50).creative, null);
+  const staleTactic = chooseCreativeCandidate([
+    refined[0],
+    { ...refined[2], cp: 150, pv: "b1b8 e8d8" }
+  ], 50);
+  assert.equal(staleTactic, null);
 });
 
 test("ignores quiet alternatives and isolated checks as creative recommendations", () => {

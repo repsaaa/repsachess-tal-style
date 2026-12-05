@@ -28,6 +28,9 @@ dependencies {
 tasks.register("copyWebApp", Copy) {
     from("$rootDir/../dist/app")
     into("$projectDir/src/main/assets")
+    doFirst {
+        delete("$projectDir/src/main/assets")
+    }
 }
 
 tasks.named("preBuild").configure {
