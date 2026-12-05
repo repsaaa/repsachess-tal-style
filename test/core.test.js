@@ -6,6 +6,7 @@ import {
   evaluationSafetyLimit,
   evaluationLoss,
   formatEvaluation,
+  getPositionOutcome,
   inspectLine,
   isCandidateSafe,
   positionFromEditor,
@@ -120,4 +121,30 @@ test("builds a full FEN from an editor board and validates both kings", () => {
     "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq e3 17 42");
   assert.equal(validatePositionFen(fen).fen(), game.fen());
   assert.throws(() => validatePositionFen("8/8/8/8/8/8/8/8 w - - 0 1"), /king/i);
+  assert.throws(() => validatePositionFen("4k3/8/8/8/8/8/4r3/4K3 b - - 0 1"), /side that does not move|не ходит/i);
+});
+
+test("recognizes terminal positions and reports claimable draws without treating them as terminal", () => {
+  const mate = new Chess("rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3");
+  assert.deepEqual(getPositionOutcome(mate), { type: "checkmate", winner: "b" });
+
+  const stalemate = new Chess("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1");
+  assert.deepEqual(getPositionOutcome(stalemate), { type: "stalemate" });
+
+  const insufficient = new Chess("4k3/8/8/8/8/8/8/4K3 w - - 0 1");
+  assert.deepEqual(getPositionOutcome(insufficient), { type: "draw", reason: "insufficient-material" });
+
+  const fiftyMove = new Chess("7k/8/8/8/8/8/8/KR6 w - - 100 1");
+  assert.deepEqual(getPositionOutcome(fiftyMove), { type: "claimable-draw", reason: "fifty-move-rule" });
+  const seventyFiveMove = new Chess("7k/8/8/8/8/8/8/KR6 w - - 150 1");
+  assert.deepEqual(getPositionOutcome(seventyFiveMove), { type: "draw", reason: "seventy-five-move-rule" });
+  const checkmateAtSeventyFive = new Chess("rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 150 3");
+  assert.deepEqual(getPositionOutcome(checkmateAtSeventyFive), { type: "checkmate", winner: "b" });
+
+  const repeatedFen = "7k/8/8/8/8/8/8/KR6 w - - 0 1";
+  assert.deepEqual(getPositionOutcome(new Chess(repeatedFen), [repeatedFen, repeatedFen]),
+    { type: "claimable-draw", reason: "threefold-repetition" });
+  assert.equal(getPositionOutcome(new Chess(repeatedFen), [repeatedFen]), null);
+  assert.deepEqual(getPositionOutcome(new Chess(repeatedFen), [repeatedFen, repeatedFen, repeatedFen, repeatedFen]),
+    { type: "draw", reason: "fivefold-repetition" });
 });

@@ -3,6 +3,7 @@ import {
   START_FEN,
   chooseCreativeCandidate,
   formatEvaluation,
+  getPositionOutcome,
   isCandidateSafe,
   positionFromEditor,
   readPrincipalVariation,
@@ -124,6 +125,18 @@ function arrowSvg() {
 function boardMarkup(game, options = {}) {
   const editing = Boolean(options.editing);
   const board = editing ? state.editor.board : game.board();
+  let checkedKingSquare = null;
+  if (!editing && game.isCheck()) {
+    for (let row = 0; row < board.length && !checkedKingSquare; row += 1) {
+      for (let file = 0; file < board[row].length; file += 1) {
+        const piece = board[row][file];
+        if (piece?.type === "k" && piece.color === game.turn()) {
+          checkedKingSquare = String.fromCharCode(97 + file) + String(8 - row);
+          break;
+        }
+      }
+    }
+  }
   const lastMove = editing ? null : state.current?.move;
   const cells = [];
 
@@ -139,8 +152,9 @@ function boardMarkup(game, options = {}) {
         ? state.editor.source === square
         : state.selectedSquare === square;
       const last = lastMove && (lastMove.from === square || lastMove.to === square);
+      const checkedKing = checkedKingSquare === square;
       const className = "square " + (light ? "light-square" : "dark-square") +
-        (selected ? " selected-square" : "") + (last ? " last-square" : "");
+        (selected ? " selected-square" : "") + (last ? " last-square" : "") + (checkedKing ? " check-square" : "");
       const rankLabel = visualCol === 0 ? '<span class="coordinate rank-coordinate">' + rank + "</span>" : "";
       const fileLabel = visualRow === 7 ? '<span class="coordinate file-coordinate">' + String.fromCharCode(97 + boardCol) + "</span>" : "";
       const trayPiece = editing && state.editor.tray && state.editor.tray.color === "w" ? " tray-target" : "";
@@ -356,16 +370,50 @@ function renderThenAnalyze() {
   analyzeCurrent();
 }
 
+function outcomeStatus(outcome) {
+  if (outcome.type === "checkmate") return "Мат · победа " + (outcome.winner === "w" ? "белых" : "чёрных");
+  if (outcome.type === "stalemate") return "Пат · ничья";
+  if (outcome.reason === "insufficient-material") return "Ничья · недостаточно материала";
+  if (outcome.reason === "seventy-five-move-rule") return "Ничья · правило 75 ходов";
+  if (outcome.reason === "fivefold-repetition") return "Ничья · пятикратное повторение";
+  if (outcome.reason === "fifty-move-rule") return "Можно заявить ничью · правило 50 ходов";
+  if (outcome.reason === "threefold-repetition") return "Можно заявить ничью · троекратное повторение";
+  return "Партия завершена";
+}
+
 function analyzeCurrent() {
   const fen = currentFen();
+  let game;
   try {
-    validatePositionFen(fen);
-  } catch {
+    game = validatePositionFen(fen);
+  } catch (error) {
+    engine.stop();
+    state.candidates = [];
+    state.best = null;
+    state.creative = null;
+    state.verifying = false;
     state.engineStatus = "Позиция не поддерживается движком";
+    render();
+    showToast(error.message || "Позиция не поддерживается движком.");
+    return;
+  }
+  const path = currentPath();
+  const historyNodes = path.length ? [state.root, ...path.slice(0, -1)] : [];
+  const historyFens = historyNodes.map((node) => node.fen);
+  const outcome = getPositionOutcome(game, historyFens);
+  if (outcome && outcome.type !== "claimable-draw") {
+    engine.stop();
+    state.candidates = [];
+    state.best = null;
+    state.creative = null;
+    state.verifying = false;
+    state.engineStatus = outcomeStatus(outcome);
     render();
     return;
   }
-  state.engineStatus = "Stockfish анализирует…";
+  const isCheck = game.isCheck();
+  const claimNotice = outcome ? outcomeStatus(outcome) + " · " : "";
+  state.engineStatus = claimNotice + (isCheck ? "Шах · " : "") + "Stockfish анализирует…";
   let lastUiUpdate = 0;
   engine.requestAnalysis({
     fen,
@@ -379,7 +427,7 @@ function analyzeCurrent() {
       state.candidates = lines.map((line) => ({ ...line, fen }));
       state.best = state.candidates[0] || null;
       state.creative = null;
-      state.engineStatus = "Глубина " + (lines[0]?.depth || 0) + " · Stockfish 19 Lite";
+      state.engineStatus = claimNotice + (isCheck ? "Шах · " : "") + "Глубина " + (lines[0]?.depth || 0) + " · Stockfish 19 Lite";
       render();
     },
     onComplete: (lines) => {
@@ -389,10 +437,10 @@ function analyzeCurrent() {
       const creative = chooseCreativeCandidate(state.candidates, state.maxLoss);
       state.creative = null;
       if (creative) {
-        verifyCreativeCandidate(fen, state.best, creative);
+        verifyCreativeCandidate(fen, state.best, creative, claimNotice);
         return;
       }
-      state.engineStatus = "Готово · глубина " + (lines[0]?.depth || 0);
+      state.engineStatus = claimNotice + (isCheck ? "Шах · глубина " : "Готово · глубина ") + (lines[0]?.depth || 0);
       render();
     },
     onError: (message) => {
@@ -404,10 +452,10 @@ function analyzeCurrent() {
   });
 }
 
-function verifyCreativeCandidate(fen, best, candidate) {
+function verifyCreativeCandidate(fen, best, candidate, statusPrefix = "") {
   state.verifying = true;
   state.creative = null;
-  state.engineStatus = "Проверяем творческий ход…";
+  state.engineStatus = statusPrefix + "Проверяем творческий ход…";
   render();
   const verificationDepth = Math.min(20, state.engineDepth + 2);
   engine.requestAnalysis({
@@ -417,14 +465,14 @@ function verifyCreativeCandidate(fen, best, candidate) {
     rootMove: candidate.uci,
     onUpdate: (lines) => {
       if (state.current?.fen !== fen || !lines[0]) return;
-      state.engineStatus = "Проверка · глубина " + lines[0].depth;
+      state.engineStatus = statusPrefix + "Проверка · глубина " + lines[0].depth;
     },
     onComplete: (lines) => {
       if (state.current?.fen !== fen) return;
       if (!lines[0]) {
         state.creative = null;
         state.verifying = false;
-        state.engineStatus = "Готово · творческий ход отклонён";
+        state.engineStatus = statusPrefix + "Готово · творческий ход отклонён";
         render();
         return;
       }
@@ -436,17 +484,17 @@ function verifyCreativeCandidate(fen, best, candidate) {
         rootMove: best.uci,
         onUpdate: (bestLines) => {
           if (state.current?.fen !== fen || !bestLines[0]) return;
-          state.engineStatus = "Сверяем лучший ход · глубина " + bestLines[0].depth;
+          state.engineStatus = statusPrefix + "Сверяем лучший ход · глубина " + bestLines[0].depth;
         },
         onComplete: (bestLines) => {
           if (state.current?.fen !== fen) return;
           const refinedBest = bestLines[0] ? { ...best, ...bestLines[0], fen } : null;
           if (refinedBest && isCandidateSafe(refinedBest, refinedCandidate, state.maxLoss)) {
             state.creative = refinedCandidate;
-            state.engineStatus = "Готово · ход проверен";
+            state.engineStatus = statusPrefix + "Ход проверен";
           } else {
             state.creative = null;
-            state.engineStatus = "Готово · творческий ход отклонён";
+            state.engineStatus = statusPrefix + "Творческий ход отклонён";
           }
           state.verifying = false;
           render();
@@ -455,7 +503,7 @@ function verifyCreativeCandidate(fen, best, candidate) {
           if (state.current?.fen !== fen) return;
           state.creative = null;
           state.verifying = false;
-          state.engineStatus = "Готово · повторная проверка не удалась";
+          state.engineStatus = statusPrefix + "Повторная проверка не удалась";
           render();
         }
       });
@@ -464,7 +512,7 @@ function verifyCreativeCandidate(fen, best, candidate) {
       if (state.current?.fen !== fen) return;
       state.creative = null;
       state.verifying = false;
-      state.engineStatus = "Готово · творческий ход не прошёл проверку";
+      state.engineStatus = statusPrefix + "Готово · творческий ход не прошёл проверку";
       render();
     }
   });

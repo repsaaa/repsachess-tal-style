@@ -68,7 +68,7 @@ export class UciEngine {
     }
     if (line.startsWith("info ")) {
       const parsed = parseInfoLine(line);
-      if (!parsed || !this.active) return;
+      if (!parsed || !this.active || this.active.cancelled) return;
       const previous = this.active.lines.get(parsed.multipv);
       if (!previous || parsed.depth >= previous.depth) {
         this.active.lines.set(parsed.multipv, parsed);
@@ -101,7 +101,10 @@ export class UciEngine {
 
   stop() {
     this.pending = null;
-    if (this.active) this.worker?.postMessage("stop");
+    if (this.active) {
+      this.active.cancelled = true;
+      this.worker?.postMessage("stop");
+    }
   }
 
   terminate() {

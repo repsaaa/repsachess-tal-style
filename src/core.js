@@ -213,17 +213,48 @@ export function positionFromEditor(board, turn, rights, ep = "-", halfmove = 0, 
   return rows.join("/") + " " + turn + " " + castling + " " + (ep || "-") + " " + halfmoveClock + " " + fullmoveNumber;
 }
 
+function repetitionKey(fen) {
+  return String(fen || "").trim().split(/\s+/).slice(0, 4).join(" ");
+}
+
+export function getPositionOutcome(game, historyFens = []) {
+  if (game.isCheckmate()) return { type: "checkmate", winner: game.turn() === "w" ? "b" : "w" };
+  if (game.isStalemate()) return { type: "stalemate" };
+  if (game.isInsufficientMaterial()) return { type: "draw", reason: "insufficient-material" };
+  const key = repetitionKey(game.fen());
+  const occurrences = [game.fen(), ...historyFens].filter((fen) => repetitionKey(fen) === key).length;
+  const halfmoveClock = Number(game.fen().trim().split(/\s+/)[4] || 0);
+
+  // FIDE automatic draws: 75 moves without a pawn move/capture, or fivefold repetition.
+  // Checkmate above takes precedence when it is delivered on the final move.
+  if (halfmoveClock >= 150) return { type: "draw", reason: "seventy-five-move-rule" };
+  if (occurrences >= 5) return { type: "draw", reason: "fivefold-repetition" };
+
+  if (game.isDrawByFiftyMoves()) return { type: "claimable-draw", reason: "fifty-move-rule" };
+  if (occurrences >= 3) return { type: "claimable-draw", reason: "threefold-repetition" };
+  return null;
+}
+
 export function validatePositionFen(fen) {
   const game = new Chess(fen);
   const board = game.board();
   const kings = { w: 0, b: 0 };
-  for (const row of board) {
-    for (const piece of row) {
-      if (piece?.type === "k") kings[piece.color] += 1;
+  let opposingKingSquare = null;
+  for (let rowIndex = 0; rowIndex < board.length; rowIndex += 1) {
+    const row = board[rowIndex];
+    for (let file = 0; file < row.length; file += 1) {
+      const piece = row[file];
+      if (piece?.type === "k") {
+        kings[piece.color] += 1;
+        if (piece.color !== game.turn()) opposingKingSquare = String.fromCharCode(97 + file) + String(8 - rowIndex);
+      }
     }
   }
   if (kings.w !== 1 || kings.b !== 1) {
     throw new Error("На доске должен быть ровно один белый и один чёрный король.");
+  }
+  if (game.isAttacked(opposingKingSquare, game.turn())) {
+    throw new Error("Позиция некорректна: король стороны, которая не ходит, находится под шахом.");
   }
   return game;
 }

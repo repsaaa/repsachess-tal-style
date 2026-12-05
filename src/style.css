@@ -107,6 +107,7 @@ button { color: inherit; }
 .square.last-square::after {
   position: absolute; inset: 0; content: ""; background: #f0df6780; pointer-events: none;
 }
+.square.check-square { box-shadow: inset 0 0 0 3px #d45d5d; }
 .square.selected-square::after {
   position: absolute; inset: 0; content: ""; background: #e5df4680; box-shadow: inset 0 0 0 3px #fbf39c; pointer-events: none;
 }
