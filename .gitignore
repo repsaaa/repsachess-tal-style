@@ -1,6 +1,7 @@
 node_modules/
 .cache/
 .gradle-local/
+android/.gradle/
 tools/
 release/
 dist/*
