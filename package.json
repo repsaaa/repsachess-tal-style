@@ -1,6 +1,6 @@
 {
   "name": "repsachess",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "Offline chess analysis with a creative-move layer",
   "main": "electron/main.cjs",
@@ -20,7 +20,7 @@
     "test:web": "npm run build && node scripts/smoke-web.mjs",
     "test:pages": "npm run build:pages && node scripts/smoke-pages.mjs",
     "desktop:dev": "node scripts/desktop-dev.cjs",
-    "package:windows": "npm run build && node scripts/package-windows.cjs",
+    "package:windows": "node scripts/package-windows.cjs",
     "package:linux": "npm run build && electron-builder --linux AppImage --x64 --publish never && node scripts/copy-linux-artifact.cjs",
     "package:android": "npm run build && node scripts/package-android.cjs"
   },
@@ -44,17 +44,6 @@
       "output": "release"
     },
     "asar": true,
-    "win": {
-      "target": [
-        {
-          "target": "portable",
-          "arch": [
-            "x64"
-          ]
-        }
-      ],
-      "artifactName": "repsachess-windows.exe"
-    },
     "linux": {
       "target": [
         {
@@ -66,9 +55,6 @@
       ],
       "artifactName": "repsachess-linux.AppImage",
       "category": "Utility"
-    },
-    "portable": {
-      "artifactName": "repsachess-windows.exe"
     }
   }
 }

@@ -15,11 +15,11 @@ npm run dev
 
 Сборки:
 
-- Android APK: `npm run package:android` → `dist/repsachess-android.apk` (debug-подпись для локальной установки).
-- Windows portable EXE: `npm run package:windows` → `dist/repsachess-windows.exe`. Интерфейс встроен в EXE, запуск идёт в отдельном окне установленного Edge или Chrome; локальный сервер слушает только `127.0.0.1`.
+- Android APK: `npm run package:android` → `dist/repsachess-android-v0.1.2.apk` (debug-подпись; при установке APK вне Google Play Android может показать предупреждение о неизвестном источнике).
+- Windows: portable EXE временно снят с распространения после обнаружения `Trojan:Win32/Wacatac.B!ml` в сборке v0.1.1. Не скачивайте и не восстанавливайте старый v0.1.1 EXE; пока используйте веб-версию в Edge/Chrome.
 - Linux AppImage: `npm run package:linux` на Linux x64; сборка AppImage требует возможности создавать symlink.
 
-Встроенный smoke-тест Windows EXE проверяет отдачу HTML, JavaScript и Stockfish WASM локальным сервером. APK прошёл проверку подписи, однако его запуск на устройстве или эмуляторе здесь не проверен.
+APK проходит локальное сканирование Microsoft Defender и проверку подписи, однако запуск на физическом Android-устройстве здесь не проверен. Windows EXE отключён до проверки новой упаковки.
 
 ## Возможности
 
@@ -42,7 +42,7 @@ Stockfish.js поставляется под GPL-3.0; уведомление и 
 
 GitHub Pages сборка использует npm run build:pages и отдельную базу /repsachess-tal-style/.
 
-Проверочный сводный файл исходников можно пересобрать командой npm run bundle:review; результат сохраняется в review/repsachess-code-review.md.
+Для iPhone и iPad используйте Safari PWA по ссылке выше; IPA не собран. Проверочный сводный файл исходников остаётся локальным и не публикуется в релизах или архивах GitHub.
 
 ## Проверки
 

@@ -5,7 +5,6 @@ android/.gradle/
 tools/
 release/
 dist/*
-!dist/repsachess-android.apk
-!dist/repsachess-windows.exe
+review/
 android/app/build/
 android/app/src/main/assets/
