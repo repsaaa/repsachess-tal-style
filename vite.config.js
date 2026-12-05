@@ -1,5 +1,5 @@
 import { defineConfig } from "vite";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 function injectPrecacheAssets() {
@@ -8,7 +8,10 @@ function injectPrecacheAssets() {
     closeBundle() {
       const output = resolve(process.cwd(), "dist", "app");
       const index = readFileSync(resolve(output, "index.html"), "utf8");
-      const assets = [...index.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map((match) => match[1]);
+      const assetsDir = resolve(output, "assets");
+      const assets = readdirSync(assetsDir)
+        .filter((name) => /\.(?:js|css)$/.test(name))
+        .map((name) => "assets/" + name);
       const serviceWorkerPath = resolve(output, "sw.js");
       const serviceWorker = readFileSync(serviceWorkerPath, "utf8")
         .replace("const BUILD_ASSETS = [];", "const BUILD_ASSETS = " + JSON.stringify(assets) + ";");
@@ -19,7 +22,7 @@ function injectPrecacheAssets() {
 
 export default defineConfig({
   plugins: [injectPrecacheAssets()],
-  base: "/",
+  base: process.env.REPSACHESS_BASE_PATH || "/",
   build: {
     outDir: "dist/app",
     emptyOutDir: true,

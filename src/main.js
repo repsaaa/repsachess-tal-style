@@ -17,7 +17,8 @@ const PIECES = {
   bk: "♚", bq: "♛", br: "♜", bb: "♝", bn: "♞", bp: "♟"
 };
 const rootElement = document.querySelector("#app");
-const engine = new UciEngine("/engine/stockfish-19-lite-single.js");
+const APP_BASE_PATH = import.meta.env.BASE_URL;
+const engine = new UciEngine(APP_BASE_PATH + "engine/stockfish-19-lite-single.js");
 let toastTimer;
 let progressTimer;
 let deferredInstallPrompt = null;
@@ -304,7 +305,7 @@ function render() {
 
   rootElement.innerHTML = [
     '<main class="app-shell">',
-    '<header class="topbar"><a class="brand" href="/" aria-label="repsachess — главная"><span class="brand-mark">r</span><span class="brand-word">repsachess</span><span class="brand-sub">ANALYSIS</span></a>',
+    '<header class="topbar"><a class="brand" href="' + APP_BASE_PATH + '" aria-label="repsachess — главная"><span class="brand-mark">r</span><span class="brand-word">repsachess</span><span class="brand-sub">ANALYSIS</span></a>',
     '<div class="top-actions"><span class="online-badge"><span class="status-led"></span>Локально</span>',
     '<button class="subtle-button header-button" data-action="open-editor">Создать позицию</button>',
     '<button class="icon-button flip-header" data-action="flip" aria-label="Перевернуть доску" title="Перевернуть доску">⇅</button>',
@@ -929,7 +930,7 @@ function attachHandlers() {
 function registerPwa() {
   if ("serviceWorker" in navigator) {
     if (import.meta.env.PROD && location.protocol !== "file:") {
-      navigator.serviceWorker.register("/sw.js").catch(() => {
+      navigator.serviceWorker.register(APP_BASE_PATH + "sw.js").catch(() => {
         state.engineStatus = "Офлайн-кэш недоступен";
       });
     } else if (import.meta.env.DEV) {

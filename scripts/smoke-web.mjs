@@ -35,8 +35,10 @@ try {
 
   assert.match(wasm.headers.get("content-type") || "", /application\/wasm/i);
   const workerSource = await serviceWorker.text();
-  assert.match(workerSource, /\/assets\/index-[^"]+\.js/);
+  assert.match(workerSource, /assets\/index-[^"]+\.js/);
   assert.match(workerSource, /stockfish-19-lite-single\.wasm/);
+  assert.match(workerSource, /new URL\(path, self\.registration\.scope\)/);
+  assert.match(index, /apple-touch-icon/);
   assert.doesNotMatch(await stylesheet.text(), /fonts\.googleapis\.com/);
   console.log("Web smoke test passed (PWA shell, hashed assets, Stockfish WASM, offline precache).");
 } finally {

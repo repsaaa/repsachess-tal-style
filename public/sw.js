@@ -1,16 +1,18 @@
-const CACHE_NAME = "repsachess-shell-v2";
+const CACHE_NAME = "repsachess-shell-v3";
 const BUILD_ASSETS = [];
+const scopedUrl = (path) => new URL(path, self.registration.scope).toString();
 const CORE_ASSETS = [
-  "/",
-  "/index.html",
-  "/manifest.webmanifest",
-  "/icons/repsachess.svg",
-  "/engine/stockfish-19-lite-single.js",
-  "/engine/stockfish-19-lite-single.wasm",
-  "/engine/NOTICE.txt",
-  "/engine/Copying.txt",
+  "",
+  "index.html",
+  "manifest.webmanifest",
+  "icons/repsachess.svg",
+  "icons/repsachess.png",
+  "engine/stockfish-19-lite-single.js",
+  "engine/stockfish-19-lite-single.wasm",
+  "engine/NOTICE.txt",
+  "engine/Copying.txt",
   ...BUILD_ASSETS
-];
+].map(scopedUrl);
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -40,7 +42,7 @@ self.addEventListener("fetch", (event) => {
           caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
         }
         return response;
-      }).catch(() => caches.match("/index.html"));
+      }).catch(() => caches.match(scopedUrl("index.html")));
     })
   );
 });
