@@ -1,0 +1,19 @@
+{
+  "name": "repsachess — шахматный анализ",
+  "short_name": "repsachess",
+  "description": "Локальный шахматный анализ с Stockfish.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#101311",
+  "theme_color": "#101311",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "/icons/repsachess.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

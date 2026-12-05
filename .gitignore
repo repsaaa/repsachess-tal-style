@@ -1,0 +1,10 @@
+node_modules/
+.cache/
+.gradle-local/
+tools/
+release/
+dist/*
+!dist/repsachess-android.apk
+!dist/repsachess-windows.exe
+android/app/build/
+android/app/src/main/assets/

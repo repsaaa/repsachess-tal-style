@@ -1,0 +1,71 @@
+{
+  "name": "repsachess",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Offline chess analysis with a creative-move layer",
+  "main": "electron/main.cjs",
+  "type": "module",
+  "license": "GPL-3.0",
+  "scripts": {
+    "copy:engine": "node scripts/copy-engine.cjs",
+    "postinstall": "node scripts/install-electron.cjs",
+    "predev": "npm run copy:engine",
+    "dev": "vite --host 127.0.0.1",
+    "build": "npm run copy:engine && vite build",
+    "preview": "vite preview --host 127.0.0.1",
+    "test": "node --test",
+    "test:engine": "node scripts/smoke-engine.cjs",
+    "test:web": "npm run build && node scripts/smoke-web.mjs",
+    "desktop:dev": "node scripts/desktop-dev.cjs",
+    "package:windows": "npm run build && node scripts/package-windows.cjs",
+    "package:linux": "npm run build && electron-builder --linux AppImage --x64 --publish never && node scripts/copy-linux-artifact.cjs",
+    "package:android": "npm run build && node scripts/package-android.cjs"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "chess.js": "^1.4.0",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "stockfish": "^19.0.1",
+    "vite": "^8.4.1"
+  },
+  "build": {
+    "appId": "local.repsachess.desktop",
+    "productName": "repsachess",
+    "files": [
+      "dist/app/**/*",
+      "electron/main.cjs",
+      "package.json"
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "asar": true,
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "repsachess-windows.exe"
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "repsachess-linux.AppImage",
+      "category": "Utility"
+    },
+    "portable": {
+      "artifactName": "repsachess-windows.exe"
+    }
+  }
+}

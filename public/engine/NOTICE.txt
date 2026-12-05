@@ -1,0 +1,1 @@
+Stockfish.js 19 lite single-threaded WebAssembly engine. GPL-3.0. Source: https://github.com/nmrugg/stockfish.js
