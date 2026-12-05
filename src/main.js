@@ -3,10 +3,11 @@ import {
   START_FEN,
   chooseCreativeCandidate,
   formatEvaluation,
+  groupMoveHistory,
   getPositionOutcome,
-  isCandidateSafe,
   positionFromEditor,
   readPrincipalVariation,
+  validateCreativeCandidate,
   validatePositionFen
 } from "./core.js";
 import { UciEngine } from "./uciEngine.js";
@@ -210,14 +211,14 @@ function renderMoveHistory() {
   const path = currentPath();
   if (!path.length) return '<div class="history-empty">Сделайте ход, чтобы начать анализ.</div>';
   const movePairs = [];
-  for (let index = 0; index < path.length; index += 2) {
-    const white = path[index];
-    const black = path[index + 1];
+  for (const group of groupMoveHistory(path)) {
+    const white = group.white;
+    const black = group.black;
     movePairs.push(
       '<div class="move-pair">' +
-      '<span class="move-number">' + (Math.floor(index / 2) + 1) + ".</span>" +
-      '<button class="move-chip' + (state.current === white ? " active" : "") + '" data-node-ply="' + white.ply + '">' +
-      escapeHtml(white.move?.san || "") + "</button>" +
+      '<span class="move-number">' + group.prefix + "</span>" +
+      (white ? '<button class="move-chip' + (state.current === white ? " active" : "") + '" data-node-ply="' + white.ply + '">' +
+        escapeHtml(white.move?.san || "") + "</button>" : "") +
       (black ? '<button class="move-chip' + (state.current === black ? " active" : "") +
         '" data-node-ply="' + black.ply + '">' + escapeHtml(black.move?.san || "") + "</button>" : "") +
       "</div>"
@@ -438,7 +439,7 @@ function analyzeCurrent() {
       const creative = chooseCreativeCandidate(state.candidates, state.maxLoss);
       state.creative = null;
       if (creative) {
-        verifyCreativeCandidate(fen, state.best, creative, claimNotice);
+        verifyCreativeCandidate(fen, creative, claimNotice);
         return;
       }
       state.engineStatus = claimNotice + (isCheck ? "Шах · глубина " : "Готово · глубина ") + (lines[0]?.depth || 0);
@@ -453,7 +454,7 @@ function analyzeCurrent() {
   });
 }
 
-function verifyCreativeCandidate(fen, best, candidate, statusPrefix = "") {
+function verifyCreativeCandidate(fen, candidate, statusPrefix = "") {
   state.verifying = true;
   state.creative = null;
   state.engineStatus = statusPrefix + "Проверяем творческий ход…";
@@ -461,12 +462,11 @@ function verifyCreativeCandidate(fen, best, candidate, statusPrefix = "") {
   const verificationDepth = Math.min(20, state.engineDepth + 2);
   engine.requestAnalysis({
     fen,
-    multipv: 1,
+    multipv: 8,
     depth: verificationDepth,
-    rootMove: candidate.uci,
     onUpdate: (lines) => {
       if (state.current?.fen !== fen || !lines[0]) return;
-      state.engineStatus = statusPrefix + "Проверка · глубина " + lines[0].depth;
+      state.engineStatus = statusPrefix + "Проверка безопасности · глубина " + lines[0].depth;
     },
     onComplete: (lines) => {
       if (state.current?.fen !== fen) return;
@@ -477,37 +477,23 @@ function verifyCreativeCandidate(fen, best, candidate, statusPrefix = "") {
         render();
         return;
       }
-      const refinedCandidate = { ...candidate, ...lines[0], fen, creativity: candidate.creativity };
-      engine.requestAnalysis({
-        fen,
-        multipv: 1,
-        depth: verificationDepth,
-        rootMove: best.uci,
-        onUpdate: (bestLines) => {
-          if (state.current?.fen !== fen || !bestLines[0]) return;
-          state.engineStatus = statusPrefix + "Сверяем лучший ход · глубина " + bestLines[0].depth;
-        },
-        onComplete: (bestLines) => {
-          if (state.current?.fen !== fen) return;
-          const refinedBest = bestLines[0] ? { ...best, ...bestLines[0], fen } : null;
-          if (refinedBest && isCandidateSafe(refinedBest, refinedCandidate, state.maxLoss)) {
-            state.creative = refinedCandidate;
-            state.engineStatus = statusPrefix + "Ход проверен";
-          } else {
-            state.creative = null;
-            state.engineStatus = statusPrefix + "Творческий ход отклонён";
-          }
-          state.verifying = false;
-          render();
-        },
-        onError: () => {
-          if (state.current?.fen !== fen) return;
-          state.creative = null;
-          state.verifying = false;
-          state.engineStatus = statusPrefix + "Повторная проверка не удалась";
-          render();
-        }
-      });
+      const refinedLines = lines.map((line) => ({ ...line, fen }));
+      const { best: refinedBest, creative: refinedCreative } = validateCreativeCandidate(
+        refinedLines,
+        candidate.uci,
+        state.maxLoss
+      );
+      state.candidates = refinedLines;
+      state.best = refinedBest;
+      if (refinedCreative) {
+        state.creative = { ...refinedCreative, creativity: candidate.creativity, signals: candidate.signals };
+        state.engineStatus = statusPrefix + "Ход проверен";
+      } else {
+        state.creative = null;
+        state.engineStatus = statusPrefix + "Творческий ход отклонён";
+      }
+      state.verifying = false;
+      render();
     },
     onError: () => {
       if (state.current?.fen !== fen) return;

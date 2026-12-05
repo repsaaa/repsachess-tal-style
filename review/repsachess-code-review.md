@@ -2900,6 +2900,31 @@ export function readPrincipalVariation(fen, pv, maxPlies = 10) {
   return sans;
 }
 
+export function groupMoveHistory(path) {
+  const groups = [];
+  for (const node of path || []) {
+    const fields = String(node?.parent?.fen || "").trim().split(/\s+/);
+    const turn = fields[1];
+    const moveNumber = Number(fields[5]);
+    const color = node?.move?.color;
+    if ((turn !== "w" && turn !== "b") || !Number.isInteger(moveNumber) || moveNumber < 1 || color !== turn) continue;
+
+    let group = groups.at(-1);
+    const colorKey = color === "w" ? "white" : "black";
+    if (!group || group.moveNumber !== moveNumber || group[colorKey]) {
+      group = {
+        moveNumber,
+        prefix: moveNumber + (color === "w" ? "." : "..."),
+        white: null,
+        black: null
+      };
+      groups.push(group);
+    }
+    group[colorKey] = node;
+  }
+  return groups;
+}
+
 export function inspectLine(fen, pv) {
   const game = new Chess(fen);
   const rootColor = game.turn();
@@ -3024,6 +3049,17 @@ export function chooseCreativeCandidate(candidates, maxLoss = 50) {
   return eligible[0] || null;
 }
 
+export function validateCreativeCandidate(candidates, candidateUci, maxLoss = 50) {
+  if (!Array.isArray(candidates) || candidates.length === 0) return { best: null, creative: null };
+  const best = candidates.reduce((top, item) => scoreToNumber(item) > scoreToNumber(top) ? item : top, candidates[0]);
+  const creative = candidates.find((item) => item.uci === candidateUci) || null;
+  if (!creative || creative.uci === best.uci || (best.mate !== undefined && best.mate !== null && best.mate < 0) ||
+      !isCandidateSafe(best, creative, maxLoss)) {
+    return { best, creative: null };
+  }
+  return { best, creative };
+}
+
 function hasCreativeEvidence(signals) {
   return signals.materialLoss >= 1 ||
     signals.promotions > 0 ||
@@ -3113,10 +3149,11 @@ import {
   START_FEN,
   chooseCreativeCandidate,
   formatEvaluation,
+  groupMoveHistory,
   getPositionOutcome,
-  isCandidateSafe,
   positionFromEditor,
   readPrincipalVariation,
+  validateCreativeCandidate,
   validatePositionFen
 } from "./core.js";
 import { UciEngine } from "./uciEngine.js";
@@ -3320,14 +3357,14 @@ function renderMoveHistory() {
   const path = currentPath();
   if (!path.length) return '<div class="history-empty">Сделайте ход, чтобы начать анализ.</div>';
   const movePairs = [];
-  for (let index = 0; index < path.length; index += 2) {
-    const white = path[index];
-    const black = path[index + 1];
+  for (const group of groupMoveHistory(path)) {
+    const white = group.white;
+    const black = group.black;
     movePairs.push(
       '<div class="move-pair">' +
-      '<span class="move-number">' + (Math.floor(index / 2) + 1) + ".</span>" +
-      '<button class="move-chip' + (state.current === white ? " active" : "") + '" data-node-ply="' + white.ply + '">' +
-      escapeHtml(white.move?.san || "") + "</button>" +
+      '<span class="move-number">' + group.prefix + "</span>" +
+      (white ? '<button class="move-chip' + (state.current === white ? " active" : "") + '" data-node-ply="' + white.ply + '">' +
+        escapeHtml(white.move?.san || "") + "</button>" : "") +
       (black ? '<button class="move-chip' + (state.current === black ? " active" : "") +
         '" data-node-ply="' + black.ply + '">' + escapeHtml(black.move?.san || "") + "</button>" : "") +
       "</div>"
@@ -3548,7 +3585,7 @@ function analyzeCurrent() {
       const creative = chooseCreativeCandidate(state.candidates, state.maxLoss);
       state.creative = null;
       if (creative) {
-        verifyCreativeCandidate(fen, state.best, creative, claimNotice);
+        verifyCreativeCandidate(fen, creative, claimNotice);
         return;
       }
       state.engineStatus = claimNotice + (isCheck ? "Шах · глубина " : "Готово · глубина ") + (lines[0]?.depth || 0);
@@ -3563,7 +3600,7 @@ function analyzeCurrent() {
   });
 }
 
-function verifyCreativeCandidate(fen, best, candidate, statusPrefix = "") {
+function verifyCreativeCandidate(fen, candidate, statusPrefix = "") {
   state.verifying = true;
   state.creative = null;
   state.engineStatus = statusPrefix + "Проверяем творческий ход…";
@@ -3571,12 +3608,11 @@ function verifyCreativeCandidate(fen, best, candidate, statusPrefix = "") {
   const verificationDepth = Math.min(20, state.engineDepth + 2);
   engine.requestAnalysis({
     fen,
-    multipv: 1,
+    multipv: 8,
     depth: verificationDepth,
-    rootMove: candidate.uci,
     onUpdate: (lines) => {
       if (state.current?.fen !== fen || !lines[0]) return;
-      state.engineStatus = statusPrefix + "Проверка · глубина " + lines[0].depth;
+      state.engineStatus = statusPrefix + "Проверка безопасности · глубина " + lines[0].depth;
     },
     onComplete: (lines) => {
       if (state.current?.fen !== fen) return;
@@ -3587,37 +3623,23 @@ function verifyCreativeCandidate(fen, best, candidate, statusPrefix = "") {
         render();
         return;
       }
-      const refinedCandidate = { ...candidate, ...lines[0], fen, creativity: candidate.creativity };
-      engine.requestAnalysis({
-        fen,
-        multipv: 1,
-        depth: verificationDepth,
-        rootMove: best.uci,
-        onUpdate: (bestLines) => {
-          if (state.current?.fen !== fen || !bestLines[0]) return;
-          state.engineStatus = statusPrefix + "Сверяем лучший ход · глубина " + bestLines[0].depth;
-        },
-        onComplete: (bestLines) => {
-          if (state.current?.fen !== fen) return;
-          const refinedBest = bestLines[0] ? { ...best, ...bestLines[0], fen } : null;
-          if (refinedBest && isCandidateSafe(refinedBest, refinedCandidate, state.maxLoss)) {
-            state.creative = refinedCandidate;
-            state.engineStatus = statusPrefix + "Ход проверен";
-          } else {
-            state.creative = null;
-            state.engineStatus = statusPrefix + "Творческий ход отклонён";
-          }
-          state.verifying = false;
-          render();
-        },
-        onError: () => {
-          if (state.current?.fen !== fen) return;
-          state.creative = null;
-          state.verifying = false;
-          state.engineStatus = statusPrefix + "Повторная проверка не удалась";
-          render();
-        }
-      });
+      const refinedLines = lines.map((line) => ({ ...line, fen }));
+      const { best: refinedBest, creative: refinedCreative } = validateCreativeCandidate(
+        refinedLines,
+        candidate.uci,
+        state.maxLoss
+      );
+      state.candidates = refinedLines;
+      state.best = refinedBest;
+      if (refinedCreative) {
+        state.creative = { ...refinedCreative, creativity: candidate.creativity, signals: candidate.signals };
+        state.engineStatus = statusPrefix + "Ход проверен";
+      } else {
+        state.creative = null;
+        state.engineStatus = statusPrefix + "Творческий ход отклонён";
+      }
+      state.verifying = false;
+      render();
     },
     onError: () => {
       if (state.current?.fen !== fen) return;
@@ -4532,11 +4554,13 @@ import {
   evaluationSafetyLimit,
   evaluationLoss,
   formatEvaluation,
+  groupMoveHistory,
   getPositionOutcome,
   inspectLine,
   isCandidateSafe,
   positionFromEditor,
   readPrincipalVariation,
+  validateCreativeCandidate,
   validatePositionFen
 } from "../src/core.js";
 import { parseInfoLine } from "../src/uciEngine.js";
@@ -4596,6 +4620,41 @@ test("converts a legal UCI principal variation to SAN", () => {
   );
 });
 
+test("groups move history using the position's side to move and fullmove number", () => {
+  const makePath = (fen, moves) => {
+    const game = new Chess(fen);
+    let parent = { fen: game.fen(), parent: null, move: null };
+    return moves.map((uci) => {
+      const move = game.move({
+        from: uci.slice(0, 2),
+        to: uci.slice(2, 4),
+        promotion: uci[4]
+      });
+      const node = { fen: game.fen(), parent, move };
+      parent = node;
+      return node;
+    });
+  };
+
+  const regular = groupMoveHistory(makePath(
+    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+    ["e2e4", "e7e5", "g1f3"]
+  ));
+  assert.deepEqual(regular.map(({ prefix, white, black }) => [prefix, white?.move.san, black?.move.san]), [
+    ["1.", "e4", "e5"],
+    ["2.", "Nf3", undefined]
+  ]);
+
+  const blackToMove = groupMoveHistory(makePath(
+    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 42",
+    ["e7e5", "g1f3", "b8c6"]
+  ));
+  assert.deepEqual(blackToMove.map(({ prefix, white, black }) => [prefix, white?.move.san, black?.move.san]), [
+    ["42...", undefined, "e5"],
+    ["43.", "Nf3", "Nc6"]
+  ]);
+});
+
 test("detects material loss and tactical signals in an engine line", () => {
   const details = inspectLine(
     "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
@@ -4621,6 +4680,27 @@ test("selects a tactical third candidate inside the safety limit", () => {
   const overLimitTactic = { ...candidates[2], multipv: 4, cp: -25 };
   assert.equal(evaluationLoss(candidates[0], overLimitTactic), 55);
   assert.equal(chooseCreativeCandidate([candidates[0], overLimitTactic], 50), null);
+});
+
+test("rechecks creative safety against the strongest move from deeper MultiPV", () => {
+  const lines = [
+    { uci: "e2e4", cp: 140, mate: null },
+    { uci: "d2d4", cp: 160, mate: null },
+    { uci: "b1c3", cp: 100, mate: null }
+  ];
+  const rejected = validateCreativeCandidate(lines, "b1c3", 50);
+  assert.equal(rejected.best.uci, "d2d4");
+  assert.equal(rejected.creative, null);
+
+  const accepted = validateCreativeCandidate([
+    lines[1],
+    { uci: "b1c3", cp: 125, mate: null }
+  ], "b1c3", 50);
+  assert.equal(accepted.best.uci, "d2d4");
+  assert.equal(accepted.creative.uci, "b1c3");
+
+  assert.equal(validateCreativeCandidate(lines, "d2d4", 50).creative, null);
+  assert.equal(validateCreativeCandidate(lines, "g1f3", 50).creative, null);
 });
 
 test("ignores quiet alternatives and isolated checks as creative recommendations", () => {

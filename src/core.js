@@ -55,6 +55,31 @@ export function readPrincipalVariation(fen, pv, maxPlies = 10) {
   return sans;
 }
 
+export function groupMoveHistory(path) {
+  const groups = [];
+  for (const node of path || []) {
+    const fields = String(node?.parent?.fen || "").trim().split(/\s+/);
+    const turn = fields[1];
+    const moveNumber = Number(fields[5]);
+    const color = node?.move?.color;
+    if ((turn !== "w" && turn !== "b") || !Number.isInteger(moveNumber) || moveNumber < 1 || color !== turn) continue;
+
+    let group = groups.at(-1);
+    const colorKey = color === "w" ? "white" : "black";
+    if (!group || group.moveNumber !== moveNumber || group[colorKey]) {
+      group = {
+        moveNumber,
+        prefix: moveNumber + (color === "w" ? "." : "..."),
+        white: null,
+        black: null
+      };
+      groups.push(group);
+    }
+    group[colorKey] = node;
+  }
+  return groups;
+}
+
 export function inspectLine(fen, pv) {
   const game = new Chess(fen);
   const rootColor = game.turn();
@@ -177,6 +202,17 @@ export function chooseCreativeCandidate(candidates, maxLoss = 50) {
     .sort((a, b) => b.creativity - a.creativity || a.loss - b.loss);
 
   return eligible[0] || null;
+}
+
+export function validateCreativeCandidate(candidates, candidateUci, maxLoss = 50) {
+  if (!Array.isArray(candidates) || candidates.length === 0) return { best: null, creative: null };
+  const best = candidates.reduce((top, item) => scoreToNumber(item) > scoreToNumber(top) ? item : top, candidates[0]);
+  const creative = candidates.find((item) => item.uci === candidateUci) || null;
+  if (!creative || creative.uci === best.uci || (best.mate !== undefined && best.mate !== null && best.mate < 0) ||
+      !isCandidateSafe(best, creative, maxLoss)) {
+    return { best, creative: null };
+  }
+  return { best, creative };
 }
 
 function hasCreativeEvidence(signals) {

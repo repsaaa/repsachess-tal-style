@@ -6,11 +6,13 @@ import {
   evaluationSafetyLimit,
   evaluationLoss,
   formatEvaluation,
+  groupMoveHistory,
   getPositionOutcome,
   inspectLine,
   isCandidateSafe,
   positionFromEditor,
   readPrincipalVariation,
+  validateCreativeCandidate,
   validatePositionFen
 } from "../src/core.js";
 import { parseInfoLine } from "../src/uciEngine.js";
@@ -70,6 +72,41 @@ test("converts a legal UCI principal variation to SAN", () => {
   );
 });
 
+test("groups move history using the position's side to move and fullmove number", () => {
+  const makePath = (fen, moves) => {
+    const game = new Chess(fen);
+    let parent = { fen: game.fen(), parent: null, move: null };
+    return moves.map((uci) => {
+      const move = game.move({
+        from: uci.slice(0, 2),
+        to: uci.slice(2, 4),
+        promotion: uci[4]
+      });
+      const node = { fen: game.fen(), parent, move };
+      parent = node;
+      return node;
+    });
+  };
+
+  const regular = groupMoveHistory(makePath(
+    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+    ["e2e4", "e7e5", "g1f3"]
+  ));
+  assert.deepEqual(regular.map(({ prefix, white, black }) => [prefix, white?.move.san, black?.move.san]), [
+    ["1.", "e4", "e5"],
+    ["2.", "Nf3", undefined]
+  ]);
+
+  const blackToMove = groupMoveHistory(makePath(
+    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 42",
+    ["e7e5", "g1f3", "b8c6"]
+  ));
+  assert.deepEqual(blackToMove.map(({ prefix, white, black }) => [prefix, white?.move.san, black?.move.san]), [
+    ["42...", undefined, "e5"],
+    ["43.", "Nf3", "Nc6"]
+  ]);
+});
+
 test("detects material loss and tactical signals in an engine line", () => {
   const details = inspectLine(
     "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
@@ -95,6 +132,27 @@ test("selects a tactical third candidate inside the safety limit", () => {
   const overLimitTactic = { ...candidates[2], multipv: 4, cp: -25 };
   assert.equal(evaluationLoss(candidates[0], overLimitTactic), 55);
   assert.equal(chooseCreativeCandidate([candidates[0], overLimitTactic], 50), null);
+});
+
+test("rechecks creative safety against the strongest move from deeper MultiPV", () => {
+  const lines = [
+    { uci: "e2e4", cp: 140, mate: null },
+    { uci: "d2d4", cp: 160, mate: null },
+    { uci: "b1c3", cp: 100, mate: null }
+  ];
+  const rejected = validateCreativeCandidate(lines, "b1c3", 50);
+  assert.equal(rejected.best.uci, "d2d4");
+  assert.equal(rejected.creative, null);
+
+  const accepted = validateCreativeCandidate([
+    lines[1],
+    { uci: "b1c3", cp: 125, mate: null }
+  ], "b1c3", 50);
+  assert.equal(accepted.best.uci, "d2d4");
+  assert.equal(accepted.creative.uci, "b1c3");
+
+  assert.equal(validateCreativeCandidate(lines, "d2d4", 50).creative, null);
+  assert.equal(validateCreativeCandidate(lines, "g1f3", 50).creative, null);
 });
 
 test("ignores quiet alternatives and isolated checks as creative recommendations", () => {
