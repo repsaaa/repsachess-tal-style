@@ -59,6 +59,7 @@ test("formats centipawn and mate evaluations from the side-to-move perspective",
   assert.equal(formatEvaluation({ cp: 82 }, "b"), "−0.82");
   assert.equal(formatEvaluation({ mate: 3 }, "b"), "−M3");
   assert.equal(formatEvaluation({ mate: -4 }, "b"), "M4");
+  assert.equal(formatEvaluation({ cp: null, mate: null }), "—");
 });
 
 test("orients the white evaluation region toward white's side after flipping the board", () => {
@@ -69,13 +70,26 @@ test("orients the white evaluation region toward white's side after flipping the
 test("mate evaluations never become centipawn loss and display the actual mate transition", () => {
   const mateThree = { mate: 3, cp: null };
   const mateFive = { mate: 5, cp: null };
-  assert.equal(evaluationLoss(mateThree, mateFive), null);
+  assert.equal(evaluationLoss(mateThree, mateFive), Infinity);
   assert.equal(isCandidateSafe(mateThree, mateFive), true, "both Stockfish lines retain a forced win");
   assert.equal(formatEvaluationDelta(mateThree, mateFive), "M3 → M5");
   assert.equal(isCandidateSafe({ mate: -3, cp: null }, { mate: -5, cp: null }), true);
   assert.equal(isCandidateSafe({ mate: -3, cp: null }, { mate: -2, cp: null }), false);
   assert.equal(isCandidateSafe(mateThree, { mate: -1, cp: null }), false, "a forced win cannot be exchanged for a forced loss");
   assert.equal(formatEvaluationDelta({ mate: 3, cp: null }, { mate: 5, cp: null }, "b"), "−M3 → −M5");
+});
+
+test("rejects empty Stockfish scores instead of interpreting null centipawns as zero", () => {
+  const lines = completedLines(20).map((line) => ({ ...line, cp: null, mate: null }));
+  assert.equal(isCompleteMultiPvSnapshot(lines, 4, canonicalPositionId(startFen), startFen), false);
+  assert.equal(isCompleteMultiPvSnapshot(completedLines(20, [0, 0, 0, 0]), 4, canonicalPositionId(startFen), startFen), true);
+  const mateLines = completedLines(20).map((line) => ({ ...line, cp: null, mate: 0 }));
+  assert.equal(isCompleteMultiPvSnapshot(mateLines, 4, canonicalPositionId(startFen), startFen), true);
+  assert.equal(isCompleteMultiPvSnapshot(lines.map((line) => ({ ...line, cp: "" })), 4, canonicalPositionId(startFen), startFen), false);
+  assert.equal(isCompleteMultiPvSnapshot(mateLines.map((line) => ({ ...line, mate: "" })), 4, canonicalPositionId(startFen), startFen), false);
+  assert.equal(evaluationLoss({ cp: 30, mate: null }, { cp: null, mate: null }), Infinity);
+  assert.equal(isCandidateSafe({ cp: 30, mate: null }, { cp: null, mate: null }), false);
+  assert.equal(selectStockfishAlternative(lines, { expectedPvs: 4, fen: startFen }), null);
 });
 
 test("mate versus centipawn candidates require comparable WDL unless mate fields establish the outcome", () => {
@@ -270,7 +284,7 @@ test("mate-ranked alternatives keep mate data and never receive a fabricated cp 
   });
   assert.equal(selected.uci, "g1f3");
   assert.equal(selected.mate, 5);
-  assert.equal(selected.loss, null);
+  assert.equal(selected.loss, Infinity);
   assert.equal(formatEvaluationDelta(lines[0], selected), "M3 → M5");
 });
 

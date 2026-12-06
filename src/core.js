@@ -3,6 +3,16 @@ import { Chess } from "chess.js";
 export const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 export const MAX_WDL_EXPECTED_SCORE_LOSS = 0.05;
 
+function isFiniteScore(value) {
+  return (typeof value === "number" || typeof value === "string") &&
+    !(typeof value === "string" && value.trim() === "") && Number.isFinite(Number(value));
+}
+
+function isIntegerScore(value) {
+  return (typeof value === "number" || typeof value === "string") &&
+    !(typeof value === "string" && value.trim() === "") && Number.isInteger(Number(value));
+}
+
 
 export function formatEvaluation(candidate, sideToMove = "w") {
   if (!candidate) return "—";
@@ -11,7 +21,8 @@ export function formatEvaluation(candidate, sideToMove = "w") {
     const mate = Number(candidate.mate) * perspective;
     return mate > 0 ? "M" + mate : "−M" + Math.abs(mate);
   }
-  const cp = Number(candidate.cp || 0) * perspective;
+  if (!isFiniteScore(candidate.cp)) return "—";
+  const cp = Number(candidate.cp) * perspective;
   const pawns = (cp / 100).toFixed(2);
   return cp > 0 ? "+" + pawns : cp < 0 ? "−" + Math.abs(Number(pawns)).toFixed(2) : "0.00";
 }
@@ -69,9 +80,9 @@ export function groupMoveHistory(path) {
 
 function hasValidScore(line) {
   if (line?.mate !== undefined && line.mate !== null) {
-    return line.cp == null && Number.isInteger(Number(line.mate));
+    return line.cp == null && isIntegerScore(line.mate);
   }
-  return line?.mate == null && Number.isFinite(Number(line?.cp));
+  return line?.mate == null && isFiniteScore(line?.cp);
 }
 
 function isLegalSnapshotLine(positionFen, line) {
@@ -123,8 +134,8 @@ export function isCompleteMultiPvSnapshot(lines, expectedPvs, positionId = null,
 
 export function evaluationLoss(best, candidate) {
   if (!best || !candidate) return Infinity;
-  if (best.mate != null || candidate.mate != null) return null;
-  if (!Number.isFinite(Number(best.cp)) || !Number.isFinite(Number(candidate.cp))) return Infinity;
+  if (best.mate != null || candidate.mate != null ||
+      !isFiniteScore(best.cp) || !isFiniteScore(candidate.cp)) return Infinity;
   return Math.max(0, Number(best.cp) - Number(candidate.cp));
 }
 

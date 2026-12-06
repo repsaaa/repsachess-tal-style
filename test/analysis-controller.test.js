@@ -52,6 +52,15 @@ test("will not publish provisional, foreign, mixed-depth, incomplete, or bound s
   assert.equal(controller.finalResult, null);
 });
 
+test("rejects empty cp/mate scores and cannot publish a creative result", () => {
+  const controller = new AnalysisController({ fen, config: { maxLoss: 50 }, targetDepth: 40 });
+  const emptyScoreLines = linesAt(40).map((line) => ({ ...line, cp: null, mate: null }));
+  assert.equal(controller.acceptObjectiveSnapshot(emptyScoreLines, 4), false);
+  assert.equal(controller.objectiveSnapshot, null);
+  assert.equal(controller.publishFinal(), false);
+  assert.equal(controller.finalResult, null);
+});
+
 test("does not force a lower ranked move when every #3+ candidate exceeds the score limit", () => {
   const controller = new AnalysisController({ fen, config: { maxLoss: 50 }, targetDepth: 40 });
   assert.equal(controller.acceptObjectiveSnapshot(linesAt(40, [70, 60, 10, -20]), 4), true);
