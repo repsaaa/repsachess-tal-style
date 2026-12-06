@@ -32,7 +32,7 @@ function resourceSettings() {
 }
 
 export class UciEngine {
-  constructor(scriptUrl, fallbackScriptUrl = null) {
+  constructor(scriptUrl, fallbackScriptUrl = null, startupTimeoutMs = 15000) {
     this.scriptUrl = scriptUrl;
     this.fallbackScriptUrl = fallbackScriptUrl;
     this.profile = /lite/i.test(scriptUrl) ? "lite" : "full";
@@ -42,16 +42,26 @@ export class UciEngine {
     this.pending = null;
     this.failure = null;
     this.watchdogTimer = null;
+    this.startupTimer = null;
+    this.startupTimeoutMs = Math.max(1, Number(startupTimeoutMs) || 15000);
     this.options = new Map();
   }
 
   start() {
     if (this.worker) return;
     try {
-      this.worker = new Worker(this.scriptUrl);
-      this.worker.onmessage = (event) => this.handleLine(String(event.data || "").trim());
-      this.worker.onerror = (event) => this.handleWorkerError(event.message || "Не удалось запустить Stockfish.");
-      this.worker.postMessage("uci");
+      const worker = new Worker(this.scriptUrl);
+      this.worker = worker;
+      worker.onmessage = (event) => {
+        if (this.worker !== worker) return;
+        this.handleLine(String(event.data || "").trim());
+      };
+      worker.onerror = (event) => {
+        if (this.worker !== worker) return;
+        this.handleWorkerError(event.message || "Не удалось запустить Stockfish.");
+      };
+      this.resetStartupWatchdog("Stockfish не ответил на запрос UCI.");
+      worker.postMessage("uci");
     } catch (error) {
       this.handleWorkerError(error?.message || "Не удалось запустить Stockfish.");
     }
@@ -73,9 +83,9 @@ export class UciEngine {
       onError,
       depthSnapshots: new Map()
     };
-    this.start();
     if (this.active) this.active.cancelled = true;
     this.pending = job;
+    this.start();
     if (this.active) {
       this.worker?.postMessage("stop");
     } else if (this.ready) {
@@ -102,6 +112,7 @@ export class UciEngine {
       return;
     }
     if (line === "uciok") {
+      this.resetStartupWatchdog("Stockfish не завершил начальную проверку готовности.");
       const { hashMb, threads } = resourceSettings();
       const maxHash = this.options.get("Hash")?.max;
       this.setOption("Hash", maxHash ? Math.min(hashMb, maxHash) : hashMb);
@@ -114,6 +125,7 @@ export class UciEngine {
       return;
     }
     if (line === "readyok") {
+      this.clearStartupWatchdog();
       this.ready = true;
       this.startPending();
       return;
@@ -169,12 +181,25 @@ export class UciEngine {
     }, 90000);
   }
 
+  resetStartupWatchdog(message) {
+    this.clearStartupWatchdog();
+    this.startupTimer = setTimeout(() => {
+      if (!this.ready && this.worker) this.handleWorkerError(message);
+    }, this.startupTimeoutMs);
+  }
+
+  clearStartupWatchdog() {
+    clearTimeout(this.startupTimer);
+    this.startupTimer = null;
+  }
+
   clearWatchdog() {
     clearTimeout(this.watchdogTimer);
     this.watchdogTimer = null;
   }
 
   handleWorkerError(message) {
+    this.clearStartupWatchdog();
     this.clearWatchdog();
     const retry = this.pending || (this.active && !this.active.cancelled ? this.active : null);
     this.worker?.terminate();
@@ -203,6 +228,7 @@ export class UciEngine {
   }
 
   terminate() {
+    this.clearStartupWatchdog();
     this.clearWatchdog();
     this.worker?.terminate();
     this.worker = null;

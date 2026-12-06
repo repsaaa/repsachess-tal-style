@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { Chess } from "chess.js";
 import {
   chooseCreativeCandidate,
+  evaluationBarAnchor,
   evaluationSafetyLimit,
   evaluationLoss,
   formatEvaluation,
@@ -38,6 +39,11 @@ test("formats centipawn and mate evaluations from the side-to-move perspective",
   assert.equal(formatEvaluation({ cp: 82 }, "b"), "−0.82");
   assert.equal(formatEvaluation({ mate: 3 }, "b"), "−M3");
   assert.equal(formatEvaluation({ mate: -4 }, "b"), "M4");
+});
+
+test("orients the white evaluation region toward white's side after flipping the board", () => {
+  assert.equal(evaluationBarAnchor(false), "bottom");
+  assert.equal(evaluationBarAnchor(true), "top");
 });
 
 test("mate-distance loss prefers faster wins and slower losses", () => {
@@ -95,6 +101,78 @@ test("finishes MultiPV from one common completed depth instead of mixing partial
     engine.handleLine("info depth 15 multipv 1 score cp 24 pv e2e4 e7e5");
     engine.handleLine("bestmove e2e4");
     assert.deepEqual(completed.map((line) => [line.depth, line.multipv]), [[14, 1], [14, 2]]);
+  } finally {
+    engine.terminate();
+    globalThis.Worker = originalWorker;
+  }
+});
+
+test("reports a synchronous Worker startup failure instead of leaving a request pending", () => {
+  const originalWorker = globalThis.Worker;
+  globalThis.Worker = class { constructor() { throw new Error("Worker blocked"); } };
+  const fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+  let errors = 0;
+  const engine = new UciEngine("full.js", null, 10);
+  try {
+    engine.requestAnalysis({ fen, depth: 8, onError: () => { errors += 1; } });
+    assert.equal(engine.pending, null);
+    assert.equal(errors, 1);
+  } finally {
+    engine.terminate();
+    globalThis.Worker = originalWorker;
+  }
+});
+
+test("times out a Worker that never completes its UCI handshake", async () => {
+  const originalWorker = globalThis.Worker;
+  globalThis.Worker = class { postMessage() {} terminate() {} };
+  const fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+  const engine = new UciEngine("silent.js", null, 5);
+  try {
+    const error = await new Promise((resolve) => {
+      engine.requestAnalysis({ fen, depth: 8, onError: resolve });
+    });
+    assert.match(error, /не ответил на запрос UCI/i);
+    assert.equal(engine.pending, null);
+    assert.equal(engine.worker, null);
+  } finally {
+    engine.terminate();
+    globalThis.Worker = originalWorker;
+  }
+});
+
+test("ignores late messages from a replaced Worker after falling back", () => {
+  const originalWorker = globalThis.Worker;
+  const workers = [];
+  class FakeWorker {
+    commands = [];
+    constructor(url) { this.url = url; workers.push(this); }
+    postMessage(command) { this.commands.push(command); }
+    terminate() {}
+  }
+  globalThis.Worker = FakeWorker;
+  const fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+  let completed = 0;
+  const engine = new UciEngine("full.js", "lite.js", 1000);
+  try {
+    engine.requestAnalysis({ fen, depth: 8, onComplete: () => { completed += 1; } });
+    const fullWorker = workers[0];
+    fullWorker.onerror({ message: "full unavailable" });
+    const liteWorker = workers[1];
+    assert.equal(engine.scriptUrl, "lite.js");
+
+    fullWorker.onmessage({ data: "uciok" });
+    fullWorker.onerror({ message: "late error" });
+    assert.equal(engine.ready, false);
+    assert.equal(engine.worker, liteWorker);
+    assert.equal(liteWorker.commands.includes("isready"), false);
+
+    liteWorker.onmessage({ data: "option name Hash type spin default 16 min 1 max 1024" });
+    liteWorker.onmessage({ data: "uciok" });
+    liteWorker.onmessage({ data: "readyok" });
+    liteWorker.onmessage({ data: "info depth 8 multipv 1 score cp 20 pv e2e4 e7e5" });
+    liteWorker.onmessage({ data: "bestmove e2e4" });
+    assert.equal(completed, 1);
   } finally {
     engine.terminate();
     globalThis.Worker = originalWorker;

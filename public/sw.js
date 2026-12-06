@@ -1,4 +1,4 @@
-const CACHE_NAME = "repsachess-shell-v4";
+const CACHE_NAME = "repsachess-shell-v5";
 const BUILD_ASSETS = [];
 const scopedUrl = (path) => new URL(path, self.registration.scope).toString();
 const CORE_ASSETS = [

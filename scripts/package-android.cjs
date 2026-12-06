@@ -34,17 +34,25 @@ if (fs.existsSync(signingConfigPath)) {
   environment.REPSACHESS_KEY_PASSWORD = signing.keyPassword;
   buildVariant = "release";
 }
-const gradleWrapper = path.join(root, "android", "gradlew.bat");
+const gradleWrapperJar = path.join(root, "android", "gradle", "wrapper", "gradle-wrapper.jar");
 
-if (!fs.existsSync(gradleWrapper)) {
-  throw new Error("Android Gradle wrapper is missing. Run the documented wrapper setup first.");
+if (!fs.existsSync(gradleWrapperJar)) {
+  throw new Error("Android Gradle wrapper JAR is missing. Run the documented wrapper setup first.");
 }
 
-const build = spawnSync(gradleWrapper, ["--no-daemon", "assemble" + buildVariant[0].toUpperCase() + buildVariant.slice(1)], {
+const javaExecutable = jdkFolder ? path.join(jdkFolder, "bin", "java.exe") : "java";
+const build = spawnSync(javaExecutable, [
+  "-Xmx64m",
+  "-Xms64m",
+  "-classpath",
+  gradleWrapperJar,
+  "org.gradle.wrapper.GradleWrapperMain",
+  "--no-daemon",
+  "assemble" + buildVariant[0].toUpperCase() + buildVariant.slice(1)
+], {
   cwd: path.join(root, "android"),
   env: environment,
-  stdio: "inherit",
-  shell: true
+  stdio: "inherit"
 });
 
 if (build.error) throw build.error;

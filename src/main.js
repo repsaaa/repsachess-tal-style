@@ -2,6 +2,7 @@ import { Chess } from "chess.js";
 import {
   START_FEN,
   chooseCreativeCandidate,
+  evaluationBarAnchor,
   formatEvaluation,
   groupMoveHistory,
   getPositionOutcome,
@@ -344,7 +345,7 @@ function render() {
     '<section class="workspace"><div class="board-column"><div class="board-toolbar"><div class="turn-indicator"><span class="turn-dot ' + (sideToMove === "w" ? "white-turn" : "black-turn") + '"></span><span>' + turn + '</span></div>',
     '<div class="engine-state ' + (errorState ? "error-state" : "") + '"><span class="pulse-dot"></span>' + escapeHtml(state.engineStatus) + "</div></div>",
     '<div class="board-and-eval"><div class="board-frame">' + boardMarkup(game) + '</div><div class="evaluation-column"><span class="eval-value">' + escapeHtml(evalText) + '</span>',
-    '<div class="evaluation-bar" aria-label="Оценка Stockfish"><div class="eval-white-fill" style="height:' + height + '%"></div><div class="eval-center"></div></div>',
+    '<div class="evaluation-bar" aria-label="Оценка Stockfish"><div class="eval-white-fill eval-from-' + evaluationBarAnchor(state.flipped) + '" style="height:' + height + '%"></div><div class="eval-center"></div></div>',
     '<span class="eval-side-label">БЕЛЫЕ</span><span class="eval-side-label dark-label">ЧЁРНЫЕ</span></div></div>',
     '<div class="board-controls"><button data-action="first" title="Начало" aria-label="Начало">|◀</button><button data-action="back" title="Назад" aria-label="Назад">←</button>',
     '<span class="ply-counter">' + path.length + " / " + Math.max(path.length, countNodes(state.root) - 1) + '</span>',

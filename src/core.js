@@ -23,6 +23,10 @@ export function formatEvaluation(candidate, sideToMove = "w") {
   return cp > 0 ? "+" + pawns : cp < 0 ? "−" + Math.abs(Number(pawns)).toFixed(2) : "0.00";
 }
 
+export function evaluationBarAnchor(boardFlipped) {
+  return boardFlipped ? "top" : "bottom";
+}
+
 export function materialByColor(game, color) {
   return game.board().flat().reduce((total, piece) => {
     if (!piece || piece.color !== color) return total;
