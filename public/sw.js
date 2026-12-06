@@ -1,4 +1,5 @@
-const CACHE_NAME = "repsachess-shell-v5";
+const CACHE_PREFIX = "repsachess-shell-";
+const CACHE_NAME = "repsachess-shell-v11";
 const BUILD_ASSETS = [];
 const scopedUrl = (path) => new URL(path, self.registration.scope).toString();
 const CORE_ASSETS = [
@@ -7,8 +8,8 @@ const CORE_ASSETS = [
   "manifest.webmanifest",
   "icons/repsachess.svg",
   "icons/repsachess.png",
-  "engine/stockfish-19-lite-single.js",
-  "engine/stockfish-19-lite-single.wasm",
+  "pieces/pieces.svg",
+  "engine/full/stockfish-19-single.js",
   "engine/NOTICE.txt",
   "engine/Copying.txt",
   ...BUILD_ASSETS
@@ -25,24 +26,35 @@ self.addEventListener("install", (event) => {
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key))))
+      .then((keys) => Promise.all(keys.filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME).map((key) => caches.delete(key))))
       .then(() => self.clients.claim())
   );
 });
 
 self.addEventListener("fetch", (event) => {
   const request = event.request;
-  if (request.method !== "GET" || new URL(request.url).origin !== self.location.origin) return;
-  event.respondWith(
-    caches.match(request).then((cached) => {
+  const requestUrl = new URL(request.url);
+  const scopePath = new URL(self.registration.scope).pathname;
+  if (request.method !== "GET" || requestUrl.origin !== self.location.origin || !requestUrl.pathname.startsWith(scopePath)) return;
+  let cacheWritePromise = Promise.resolve();
+  const responsePromise = caches.match(request).then((cached) => {
       if (cached) return cached;
       return fetch(request).then((response) => {
         if (response.ok && request.destination !== "document") {
           const clone = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+          cacheWritePromise = caches.open(CACHE_NAME)
+            .then((cache) => cache.put(request, clone))
+            .catch(() => undefined);
         }
         return response;
-      }).catch(() => caches.match(scopedUrl("index.html")));
-    })
-  );
+      }).catch(async () => {
+        if (request.mode === "navigate") {
+          const shell = await caches.match(scopedUrl("index.html"));
+          if (shell) return shell;
+        }
+        throw new TypeError("repsachess resource is unavailable offline: " + requestUrl.pathname);
+      });
+    });
+  event.respondWith(responsePromise);
+  event.waitUntil(responsePromise.then(() => cacheWritePromise).catch(() => undefined));
 });

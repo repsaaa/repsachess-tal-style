@@ -1,15 +1,8 @@
 import { Chess } from "chess.js";
 
-export const PIECE_VALUES = Object.freeze({ p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 });
 export const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 export const MAX_WDL_EXPECTED_SCORE_LOSS = 0.05;
 
-export function scoreToNumber(candidate) {
-  if (candidate?.mate === undefined || candidate.mate === null) return Number(candidate?.cp || 0);
-  return candidate.mate > 0
-    ? 100000 - candidate.mate * 100
-    : -100000 - candidate.mate * 100;
-}
 
 export function formatEvaluation(candidate, sideToMove = "w") {
   if (!candidate) return "—";
@@ -27,17 +20,6 @@ export function evaluationBarAnchor(boardFlipped) {
   return boardFlipped ? "top" : "bottom";
 }
 
-export function materialByColor(game, color) {
-  return game.board().flat().reduce((total, piece) => {
-    if (!piece || piece.color !== color) return total;
-    return total + PIECE_VALUES[piece.type];
-  }, 0);
-}
-
-export function materialDifference(game, color) {
-  const opponent = color === "w" ? "b" : "w";
-  return materialByColor(game, color) - materialByColor(game, opponent);
-}
 
 export function readPrincipalVariation(fen, pv, maxPlies = 80) {
   const game = new Chess(fen);
@@ -84,123 +66,59 @@ export function groupMoveHistory(path) {
   return groups;
 }
 
-export function inspectLine(fen, pv, maxPlies = 80) {
-  const game = new Chess(fen);
-  const rootColor = game.turn();
-  const before = materialDifference(game, rootColor);
-  let checks = 0;
-  let captures = 0;
-  let rootChecks = 0;
-  let opponentChecks = 0;
-  let rootCaptures = 0;
-  let opponentCaptures = 0;
-  let promotions = 0;
-  let rootPromotions = 0;
-  let opponentPromotions = 0;
-  let firstMove = null;
-  let parsedPlies = 0;
-  let offeredSacrifice = null;
-  let acceptedSacrifice = false;
-  let sacrificeRecovered = false;
 
-  const tokens = String(pv || "").trim().split(/\s+/).filter(Boolean).slice(0, Math.max(0, maxPlies));
-  for (const token of tokens) {
-    if (!/^[a-h][1-8][a-h][1-8][qrbn]?$/i.test(token)) break;
-    try {
-      const move = game.move({
-        from: token.slice(0, 2),
-        to: token.slice(2, 4),
-        promotion: token[4]?.toLowerCase()
-      });
-      if (!move) break;
-      if (parsedPlies === 0) {
-        firstMove = move;
-        if (!move.captured) {
-          const movedPiece = game.get(move.to);
-          const legalTakes = game.moves({ verbose: true }).filter((reply) => reply.color !== rootColor && reply.to === move.to && reply.captured);
-          if (movedPiece && legalTakes.length) {
-            offeredSacrifice = {
-              square: move.to,
-              piece: movedPiece.type,
-              value: PIECE_VALUES[movedPiece.type],
-              capturable: true
-            };
-          }
-        }
-      } else if (parsedPlies === 1 && offeredSacrifice && move.color !== rootColor && move.to === offeredSacrifice.square && move.captured) {
-        acceptedSacrifice = true;
-      } else if (offeredSacrifice && acceptedSacrifice && move.color === rootColor && move.to === offeredSacrifice.square && move.captured) {
-        sacrificeRecovered = true;
-      }
-      if (move.captured) {
-        captures += PIECE_VALUES[move.captured];
-        if (move.color === rootColor) rootCaptures += PIECE_VALUES[move.captured];
-        else opponentCaptures += PIECE_VALUES[move.captured];
-      }
-      if (move.promotion) {
-        promotions += 1;
-        if (move.color === rootColor) {
-          if (parsedPlies < 8) rootPromotions += 1;
-        } else {
-          opponentPromotions += 1;
-        }
-      }
-      if (game.isCheck()) {
-        checks += 1;
-        if (move.color === rootColor) {
-          if (parsedPlies < 8) rootChecks += 1;
-        } else {
-          opponentChecks += 1;
-        }
-      }
-      parsedPlies += 1;
-    } catch {
-      break;
-    }
+function hasValidScore(line) {
+  if (line?.mate !== undefined && line.mate !== null) {
+    return line.cp == null && Number.isInteger(Number(line.mate));
   }
-
-  const after = materialDifference(game, rootColor);
-  return {
-    rootColor,
-    firstMove,
-    materialLoss: Math.max(0, before - after),
-    checks,
-    captures,
-    rootChecks,
-    opponentChecks,
-    rootCaptures,
-    opponentCaptures,
-    offeredSacrifice,
-    acceptedSacrifice,
-    sacrificeRecovered,
-    promotions,
-    rootPromotions,
-    opponentPromotions,
-    parsedPlies,
-    san: readPrincipalVariation(fen, pv)
-  };
+  return line?.mate == null && Number.isFinite(Number(line?.cp));
 }
 
-export function creativeScore(line) {
-  const info = inspectLine(line.fen, line.pv);
-  const soundSacrifice = info.offeredSacrifice && info.materialLoss >= 1 && !info.sacrificeRecovered;
-  const sacrifice = soundSacrifice
-    ? Math.min(1, info.offeredSacrifice.value / 5)
-    : 0;
-  // Reply difficulty requires a separate opponent-rooted engine search. Until that is available,
-  // keep this signal neutral instead of inferring it from check count or PV length.
-  const defenseDifficulty = Math.max(0, Math.min(1, Number(line.defenseDifficulty) || 0));
-  const tactical = Math.min(1, (info.rootChecks * 0.5) + (info.rootPromotions * 0.55));
-  const initiative = Math.min(1, (info.rootChecks * 0.5) + (soundSacrifice ? 0.2 : 0));
-  const nonObvious = Math.max(0, Math.min(1, Number(line.nonObviousness) || 0));
-  const score = Math.round(
-    sacrifice * 35 +
-    defenseDifficulty * 25 +
-    tactical * 20 +
-    initiative * 15 +
-    nonObvious * 5
-  );
-  return { score, info };
+function isLegalSnapshotLine(positionFen, line) {
+  if (!hasValidScore(line) || line.bound != null || !/^[a-h][1-8][a-h][1-8][qrbn]?$/i.test(line.uci || "")) return false;
+  if (line.wdl != null && (!Array.isArray(line.wdl) || line.wdl.length !== 3 ||
+      line.wdl.some((value) => !Number.isFinite(Number(value)) || Number(value) < 0) ||
+      line.wdl.reduce((total, value) => total + Number(value), 0) <= 0)) return false;
+  if (positionFen) {
+    const fenId = canonicalPositionId(positionFen);
+    if (line.fen && canonicalPositionId(line.fen) !== fenId) return false;
+    if (line.positionId && line.positionId !== fenId) return false;
+    const tokens = String(line.pv || "").trim().split(/\s+/).filter(Boolean);
+    if (!tokens.length || tokens[0].toLowerCase() !== line.uci.toLowerCase()) return false;
+    const game = new Chess(positionFen);
+    for (const token of tokens) {
+      if (!/^[a-h][1-8][a-h][1-8][qrbn]?$/i.test(token)) return false;
+      const move = game.move({
+        from: token.slice(0, 2).toLowerCase(),
+        to: token.slice(2, 4).toLowerCase(),
+        promotion: token[4]?.toLowerCase()
+      });
+      if (!move || move.lan !== token.toLowerCase()) return false;
+    }
+  }
+  return true;
+}
+
+export function isCompleteMultiPvSnapshot(lines, expectedPvs, positionId = null, positionFen = null) {
+  if (!Array.isArray(lines) || !Number.isInteger(expectedPvs) || expectedPvs < 1 ||
+      lines.length !== expectedPvs) return false;
+  const depth = Number(lines[0]?.depth);
+  if (!Number.isInteger(depth) || depth < 1) return false;
+  let snapshotFen = positionFen || lines.find((line) => line?.fen)?.fen || null;
+  let snapshotId = positionId || (snapshotFen ? canonicalPositionId(snapshotFen) : null);
+  if (snapshotFen && snapshotId !== canonicalPositionId(snapshotFen)) return false;
+  return lines.every((line, index) => {
+    if (!line || line.multipv !== index + 1 || line.depth !== depth || line.bound != null ||
+        !line.uci || typeof line.pv !== "string") return false;
+    if (line.positionId && snapshotId && line.positionId !== snapshotId) return false;
+    if (line.fen) {
+      const lineId = canonicalPositionId(line.fen);
+      if (snapshotId && lineId !== snapshotId) return false;
+      if (!snapshotId) snapshotId = lineId;
+      snapshotFen ||= line.fen;
+    }
+    return isLegalSnapshotLine(snapshotFen, line);
+  });
 }
 
 export function evaluationLoss(best, candidate) {
@@ -219,21 +137,21 @@ export function evaluationLoss(best, candidate) {
     if (candidate.mate > 0) return 0;
     return Infinity;
   }
-  return Math.max(0, Number(best.cp || 0) - Number(candidate.cp || 0));
+  if (!Number.isFinite(Number(best.cp)) || !Number.isFinite(Number(candidate.cp))) return Infinity;
+  return Math.max(0, Number(best.cp) - Number(candidate.cp));
 }
 
 export function evaluationSafetyLimit(best, maxLoss = 50) {
-  const configuredLimit = Math.max(0, Number(maxLoss) || 0);
-  return Math.abs(Number(best?.cp || 0)) <= 100 && (best?.mate === undefined || best?.mate === null)
-    ? Math.min(configuredLimit, 35)
-    : configuredLimit;
+  return Math.min(50, Math.max(0, Number(maxLoss) || 0));
 }
 
 function expectedScore(wdl) {
   if (!Array.isArray(wdl) || wdl.length !== 3) return null;
-  const [wins, draws, losses] = wdl.map(Number);
+  const values = wdl.map(Number);
+  if (values.some((value) => !Number.isFinite(value) || value < 0)) return null;
+  const [wins, draws, losses] = values;
   const total = wins + draws + losses;
-  if (!Number.isFinite(total) || total <= 0) return null;
+  if (total <= 0) return null;
   return (wins + draws / 2) / total;
 }
 
@@ -251,29 +169,20 @@ export function isCandidateSafe(best, candidate, maxLoss = 50) {
   return wdlLoss === null || wdlLoss <= MAX_WDL_EXPECTED_SCORE_LOSS + 1e-9;
 }
 
-export function chooseCreativeCandidate(candidates, maxLoss = 50) {
-  if (!Array.isArray(candidates) || candidates.length === 0) return null;
-  const best = candidates.reduce((top, item) => scoreToNumber(item) > scoreToNumber(top) ? item : top, candidates[0]);
-  if (best.mate !== undefined && best.mate !== null && best.mate < 0) return null;
-
-  const eligible = candidates
-    .filter((item) => item.uci && item.uci !== best.uci)
-    .map((item) => {
-      const loss = evaluationLoss(best, item);
-      const creativity = creativeScore({ ...item, fen: best.fen, isBest: false });
-      return { ...item, loss, creativity: creativity.score, signals: creativity.info };
-    })
-    .filter((item) => isCandidateSafe(best, item, maxLoss) && item.creativity >= 35 && hasCreativeEvidence(item.signals))
-    .sort((a, b) => b.creativity - a.creativity || a.loss - b.loss);
-
-  return eligible[0] || null;
+/**
+ * Selects the highest Stockfish-ranked safe alternative from one complete,
+ * same-position, same-depth MultiPV snapshot. This intentionally uses no
+ * tactical or stylistic classification.
+ */
+export function selectStockfishAlternative(lines, { expectedPvs, positionId, fen, maxLoss = 50 } = {}) {
+  const count = expectedPvs ?? lines?.length;
+  if (!isCompleteMultiPvSnapshot(lines, count, positionId, fen) || count < 3) return null;
+  const baseline = lines[0];
+  const candidates = lines.slice(2).filter((line) => isCandidateSafe(baseline, line, maxLoss));
+  const candidate = candidates[0];
+  return candidate ? { ...candidate, loss: evaluationLoss(baseline, candidate) } : null;
 }
 
-function hasCreativeEvidence(signals) {
-  return (signals.offeredSacrifice?.capturable && signals.materialLoss >= 1 && !signals.sacrificeRecovered) ||
-    signals.rootPromotions > 0 ||
-    signals.rootChecks >= 2;
-}
 
 export function positionFromEditor(board, turn, rights, ep = "-", halfmove = 0, fullmove = 1) {
   const rows = board.map((row) => {
@@ -403,4 +312,10 @@ export function validatePositionFen(fen) {
     }
   }
   return game;
+}
+
+export function canonicalPositionId(fen) {
+  // Halfmove count can affect draw rules; fullmove count cannot affect the
+  // position or engine result. Chess.js also normalizes non-capturable EP.
+  return validatePositionFen(fen).fen().split(" ").slice(0, 5).join(" ");
 }

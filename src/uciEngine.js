@@ -23,6 +23,23 @@ export function parseInfoLine(line) {
   };
 }
 
+function isLegalPrincipalVariation(fen, pv) {
+  try {
+    const game = new Chess(fen);
+    const moves = String(pv || "").trim().split(/\s+/).filter(Boolean);
+    if (!moves.length) return false;
+    for (const token of moves) {
+      const match = token.match(/^([a-h][1-8])([a-h][1-8])([qrbn])?$/i);
+      if (!match) return false;
+      const move = game.move({ from: match[1].toLowerCase(), to: match[2].toLowerCase(), promotion: match[3]?.toLowerCase() });
+      if (!move || move.lan !== token.toLowerCase()) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function resourceSettings() {
   const memoryGb = Number(globalThis.navigator?.deviceMemory);
   const hashMb = Math.max(64, Math.min(256, Math.round((Number.isFinite(memoryGb) && memoryGb > 0 ? memoryGb : 4) * 32)));
@@ -32,19 +49,23 @@ function resourceSettings() {
 }
 
 export class UciEngine {
-  constructor(scriptUrl, fallbackScriptUrl = null, startupTimeoutMs = 15000) {
+  constructor(scriptUrl, startupTimeoutMs = 120000) {
     this.scriptUrl = scriptUrl;
-    this.fallbackScriptUrl = fallbackScriptUrl;
-    this.profile = /lite/i.test(scriptUrl) ? "lite" : "full";
+    this.profile = "full";
     this.worker = null;
     this.ready = false;
     this.active = null;
     this.pending = null;
     this.failure = null;
     this.watchdogTimer = null;
+    this.watchdogToken = null;
     this.startupTimer = null;
-    this.startupTimeoutMs = Math.max(1, Number(startupTimeoutMs) || 15000);
+    this.startupToken = null;
+    this.startupTimeoutMs = Math.max(1, Number(startupTimeoutMs) || 120000);
     this.options = new Map();
+    this.nextAnalysisId = 0;
+    this.progressPort = null;
+    this.onProgress = null;
   }
 
   start() {
@@ -60,6 +81,20 @@ export class UciEngine {
         if (this.worker !== worker) return;
         this.handleWorkerError(event.message || "Не удалось запустить Stockfish.");
       };
+      if (typeof window !== "undefined" && typeof MessageChannel === "function") {
+        const channel = new MessageChannel();
+        this.progressPort?.close?.();
+        this.progressPort = channel.port1;
+        channel.port1.onmessage = (event) => {
+          if (this.worker !== worker) return;
+          const progress = event.data;
+          if (progress && Number.isFinite(Number(progress.percent))) {
+            this.resetStartupWatchdog("Stockfish Full долго загружает WASM.");
+            this.onProgress?.(progress);
+          }
+        };
+        worker.postMessage({ progressPort: channel.port2 }, [channel.port2]);
+      }
       this.resetStartupWatchdog("Stockfish не ответил на запрос UCI.");
       worker.postMessage("uci");
     } catch (error) {
@@ -68,11 +103,26 @@ export class UciEngine {
   }
 
   requestAnalysis({ fen, multipv = 1, depth, rootMove, rootMoves, onUpdate, onComplete, onError }) {
-    const legalMoves = new Chess(fen).moves().length;
-    const count = Math.max(1, Math.min(Math.floor(Number(multipv) || 1), legalMoves || 1));
-    const moves = [...new Set([...(rootMoves || []), ...(rootMove ? [rootMove] : [])])]
-      .filter((move) => /^[a-h][1-8][a-h][1-8][qrbn]?$/i.test(move));
+    let legalUciMoves;
+    try {
+      legalUciMoves = new Set(new Chess(fen).moves({ verbose: true }).map((move) => move.lan));
+    } catch (error) {
+      onError?.("Некорректная FEN-позиция: " + (error.message || "проверьте запись."));
+      return;
+    }
+    const legalMoveCount = legalUciMoves.size;
+    const count = Math.max(1, Math.min(Math.floor(Number(multipv) || 1), legalMoveCount || 1));
+    const requestedMoves = [...(rootMoves || []), ...(rootMove ? [rootMove] : [])];
+    const hasIllegalRootMove = requestedMoves.some((move) =>
+      typeof move !== "string" || !/^[a-h][1-8][a-h][1-8][qrbn]?$/i.test(move) || !legalUciMoves.has(move.toLowerCase()));
+    if (hasIllegalRootMove) {
+      onError?.("Отказ: searchmoves содержит нелегальный ход для этой FEN-позиции.");
+      return;
+    }
+    const moves = [...new Set(requestedMoves.map((move) => move.toLowerCase()))];
     const job = {
+      id: ++this.nextAnalysisId,
+      positionId: fen,
       fen,
       multipv: Math.min(count, moves.length || count),
       expectedPvs: Math.min(count, moves.length || count),
@@ -127,12 +177,13 @@ export class UciEngine {
     if (line === "readyok") {
       this.clearStartupWatchdog();
       this.ready = true;
+      this.onProgress?.({ ready: true, percent: 1 });
       this.startPending();
       return;
     }
     if (line.startsWith("info ")) {
       const parsed = parseInfoLine(line);
-      if (!parsed || !this.active || this.active.cancelled) return;
+      if (!parsed || !this.active || this.active.cancelled || !isLegalPrincipalVariation(this.active.fen, parsed.pv)) return;
       let snapshot = this.active.depthSnapshots.get(parsed.depth);
       if (!snapshot) {
         snapshot = new Map();
@@ -151,11 +202,24 @@ export class UciEngine {
       this.active = null;
       if (completed && !completed.cancelled) {
         const snapshots = [...completed.depthSnapshots.entries()].sort((a, b) => a[0] - b[0]);
-        const fullSnapshot = snapshots.filter(([, values]) => values.size >= completed.expectedPvs).at(-1);
-        const chosen = fullSnapshot || snapshots.at(-1);
-        const lines = chosen ? [...chosen[1].values()].sort((a, b) => a.multipv - b.multipv) : [];
-        if (lines.length) completed.onComplete?.(lines);
-        else completed.onError?.("Stockfish не вернул варианты для этой позиции.");
+        const isCompleteSnapshot = (values) => values.size === completed.expectedPvs &&
+          Array.from({ length: completed.expectedPvs }, (_, index) => values.get(index + 1))
+            .every((entry) => entry && entry.bound === null);
+        const fullSnapshot = snapshots.filter(([, values]) => isCompleteSnapshot(values)).at(-1);
+        const lines = fullSnapshot ? [...fullSnapshot[1].values()].sort((a, b) => a.multipv - b.multipv) : [];
+        const bestmove = line.slice("bestmove ".length).trim().split(/\s+/)[0];
+        const legalUciMoves = new Set(new Chess(completed.fen).moves({ verbose: true }).map((move) => move.lan));
+        if (bestmove === "(none)" && legalUciMoves.size === 0 && lines.length === 0) completed.onComplete?.([]);
+        else if (bestmove === "(none)" || !legalUciMoves.has(bestmove.toLowerCase()) ||
+            (completed.rootMoves.length && !completed.rootMoves.includes(bestmove.toLowerCase())) ||
+            lines.some((candidate) => !isLegalPrincipalVariation(completed.fen, candidate.pv) ||
+              !legalUciMoves.has(candidate.uci.toLowerCase()) ||
+              (completed.rootMoves.length && !completed.rootMoves.includes(candidate.uci.toLowerCase())))) {
+          completed.onError?.("Stockfish вернул нелегальный ход в principal variation для этой позиции.");
+        } else if (lines.length && bestmove.toLowerCase() !== lines[0].uci.toLowerCase()) {
+          completed.onError?.("Результат Stockfish не совпал с завершённым MultiPV-снимком.");
+        } else if (lines.length === completed.expectedPvs) completed.onComplete?.(lines);
+        else completed.onError?.("Stockfish не вернул полный и сопоставимый MultiPV-снимок для этой позиции.");
       }
       this.startPending();
     }
@@ -175,15 +239,24 @@ export class UciEngine {
 
   resetWatchdog(job) {
     this.clearWatchdog();
+    const token = {};
+    this.watchdogToken = token;
     this.watchdogTimer = setTimeout(() => {
-      if (this.active !== job) return;
+      if (this.watchdogToken !== token || this.active !== job) return;
+      this.watchdogToken = null;
+      this.watchdogTimer = null;
       this.handleWorkerError("Stockfish слишком долго не отвечает.");
     }, 90000);
   }
 
   resetStartupWatchdog(message) {
     this.clearStartupWatchdog();
+    const token = {};
+    this.startupToken = token;
     this.startupTimer = setTimeout(() => {
+      if (this.startupToken !== token) return;
+      this.startupToken = null;
+      this.startupTimer = null;
       if (!this.ready && this.worker) this.handleWorkerError(message);
     }, this.startupTimeoutMs);
   }
@@ -191,11 +264,13 @@ export class UciEngine {
   clearStartupWatchdog() {
     clearTimeout(this.startupTimer);
     this.startupTimer = null;
+    this.startupToken = null;
   }
 
   clearWatchdog() {
     clearTimeout(this.watchdogTimer);
     this.watchdogTimer = null;
+    this.watchdogToken = null;
   }
 
   handleWorkerError(message) {
@@ -203,17 +278,12 @@ export class UciEngine {
     this.clearWatchdog();
     const retry = this.pending || (this.active && !this.active.cancelled ? this.active : null);
     this.worker?.terminate();
+    this.progressPort?.close?.();
+    this.progressPort = null;
     this.worker = null;
     this.active = null;
     this.ready = false;
     this.options.clear();
-    if (this.fallbackScriptUrl && this.scriptUrl !== this.fallbackScriptUrl) {
-      this.scriptUrl = this.fallbackScriptUrl;
-      this.profile = "lite";
-      this.pending = retry;
-      this.start();
-      return;
-    }
     this.pending = null;
     this.failure = message;
     retry?.onError?.(message);
@@ -231,6 +301,8 @@ export class UciEngine {
     this.clearStartupWatchdog();
     this.clearWatchdog();
     this.worker?.terminate();
+    this.progressPort?.close?.();
+    this.progressPort = null;
     this.worker = null;
     this.active = null;
     this.pending = null;

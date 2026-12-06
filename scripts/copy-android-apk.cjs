@@ -1,16 +1,72 @@
 const fs = require("node:fs");
 const path = require("node:path");
+const { spawnSync } = require("node:child_process");
 
-const variant = process.argv[2] || "debug";
-if (variant !== "debug" && variant !== "release") {
-  throw new Error("Expected Android build variant 'debug' or 'release'.");
+const root = path.join(__dirname, "..");
+if (process.argv[2] !== "release") throw new Error("Only signed release APKs may be copied into dist.");
+const sdkRoot = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT || path.join(root, "tools", "android-sdk");
+const buildToolsRoot = path.join(sdkRoot, "build-tools");
+const aaptName = process.platform === "win32" ? "aapt.exe" : "aapt";
+const versions = fs.existsSync(buildToolsRoot) ? fs.readdirSync(buildToolsRoot).sort((a, b) => b.localeCompare(a, undefined, { numeric: true })) : [];
+const buildTools = versions.map((version) => path.join(buildToolsRoot, version)).find((folder) =>
+  fs.existsSync(path.join(folder, "lib", "apksigner.jar")) && fs.existsSync(path.join(folder, aaptName)));
+if (!buildTools) throw new Error("Android apksigner.jar and aapt are required to verify the APK.");
+
+const source = path.join(root, "android", "app", "build", "outputs", "apk", "release", "app-release.apk");
+if (!fs.existsSync(source)) throw new Error("Signed release APK was not produced.");
+const run = (exe, args) => {
+  const result = spawnSync(exe, args, {
+    cwd: root,
+    encoding: "utf8",
+    windowsHide: true
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error((result.stderr || result.stdout || "APK verification command failed.").trim());
+  return result.stdout || "";
+};
+
+const java = process.env.JAVA_HOME
+  ? path.join(process.env.JAVA_HOME, "bin", process.platform === "win32" ? "java.exe" : "java")
+  : "java";
+const apksignerJar = path.join(buildTools, "lib", "apksigner.jar");
+const signerInfo = run(java, ["-jar", apksignerJar, "verify", "--verbose", "--print-certs", source]);
+if (!/Verified using v2 scheme \(APK Signature Scheme v2\): true/i.test(signerInfo)) {
+  throw new Error("APK signature verification did not confirm APK Signature Scheme v2.");
 }
-const source = path.join(__dirname, "..", "android", "app", "build", "outputs", "apk", variant, "app-" + variant + ".apk");
-const destinationDirectory = path.join(__dirname, "..", "dist");
-const version = require(path.join(__dirname, "..", "package.json")).version;
-const destination = path.join(destinationDirectory, "repsachess-android-v" + version + ".apk");
+const certificate = signerInfo.match(/Signer #1 certificate SHA-256 digest: ([0-9a-f]+)/i)?.[1]?.toLowerCase();
+if (!certificate) throw new Error("Could not read the release signer certificate fingerprint.");
 
-if (!fs.existsSync(source)) throw new Error("Android APK was not produced at " + source);
-fs.mkdirSync(destinationDirectory, { recursive: true });
-fs.copyFileSync(source, destination);
-console.log("Created " + destination + " (" + variant + ")");
+const badging = run(path.join(buildTools, aaptName), ["dump", "badging", source]);
+if (!/^package: name='com\.repsachess\.app' versionCode='9' versionName='0\.2\.2'/m.test(badging)) {
+  throw new Error("APK package identity or version does not match the v0.2.2 release.");
+}
+if (!/^application: label='repsachess' icon='res\//m.test(badging)) {
+  throw new Error("APK does not contain the repsachess launcher icon.");
+}
+if (!/targetSdkVersion:'36'/i.test(badging)) throw new Error("APK does not target Android API 36.");
+if (/application-debuggable/i.test(badging)) throw new Error("Refusing to distribute a debuggable APK.");
+const manifest = run(path.join(buildTools, aaptName), ["dump", "xmltree", source, "AndroidManifest.xml"]);
+if (/android:debuggable\(0x[0-9a-f]+\)=true/i.test(manifest)) throw new Error("APK manifest sets android:debuggable=true.");
+const permissions = run(path.join(buildTools, aaptName), ["dump", "permissions", source]);
+if (/uses-permission/i.test(permissions)) throw new Error("APK unexpectedly requests permissions; review the manifest before distribution.");
+
+const previous = path.join(root, "dist", "repsachess-android-v0.1.5.apk");
+if (fs.existsSync(previous)) {
+  const previousInfo = run(java, ["-jar", apksignerJar, "verify", "--print-certs", previous]);
+  const previousCertificate = previousInfo.match(/Signer #1 certificate SHA-256 digest: ([0-9a-f]+)/i)?.[1]?.toLowerCase();
+  if (!previousCertificate || previousCertificate !== certificate) {
+    throw new Error("Release signer differs from v0.1.5; Android updates would not install over the existing app.");
+  }
+}
+
+const dist = path.join(root, "dist");
+fs.mkdirSync(dist, { recursive: true });
+const outputs = [
+  path.join(dist, "repsachess-android.apk"),
+  path.join(dist, "repsachess-android-v0.2.2.apk")
+];
+for (const destination of outputs) fs.copyFileSync(source, destination);
+console.log("Verified signed, non-debuggable Android release:");
+console.log("  package: com.repsachess.app v0.2.2 (versionCode 9)");
+console.log("  signer SHA-256: " + certificate);
+for (const destination of outputs) console.log("  " + destination);

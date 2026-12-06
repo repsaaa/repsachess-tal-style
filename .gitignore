@@ -3,6 +3,7 @@ public/engine/full/
 .cache/
 .gradle-local/
 android/.gradle/
+android/build/
 tools/
 release/
 dist/*

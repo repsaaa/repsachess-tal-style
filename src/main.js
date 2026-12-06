@@ -1,8 +1,9 @@
 import { Chess } from "chess.js";
 import {
   START_FEN,
-  chooseCreativeCandidate,
+  canonicalPositionId,
   evaluationBarAnchor,
+  evaluationLoss,
   formatEvaluation,
   groupMoveHistory,
   getPositionOutcome,
@@ -11,23 +12,34 @@ import {
   validatePositionFen
 } from "./core.js";
 import { UciEngine } from "./uciEngine.js";
+import { AnalysisController } from "./analysisController.js";
+import { eraseEditorPiece, moveEditorPiece, placeEditorPiece, rememberEditorChange, restoreEditorHistory, setEditorTurn } from "./editor.js";
 import "./style.css";
 
 const PIECES = {
-  wk: "♔", wq: "♕", wr: "♖", wb: "♗", wn: "♘", wp: "♙",
-  bk: "♚", bq: "♛", br: "♜", bb: "♝", bn: "♞", bp: "♟"
+  wk: "wk", wq: "wq", wr: "wr", wb: "wb", wn: "wn", wp: "wp",
+  bk: "bk", bq: "bq", br: "br", bb: "bb", bn: "bn", bp: "bp"
 };
+const PIECE_SPRITE = import.meta.env.BASE_URL + "pieces/pieces.svg";
 const rootElement = document.querySelector("#app");
 const APP_BASE_PATH = import.meta.env.BASE_URL;
-const deviceMemoryGb = Number(navigator.deviceMemory);
-const hardwareCores = Number(navigator.hardwareConcurrency) || 2;
-const preferFullEngine = (deviceMemoryGb >= 4 && hardwareCores >= 4) || (!Number.isFinite(deviceMemoryGb) && hardwareCores >= 8);
-const liteEngineUrl = APP_BASE_PATH + "engine/stockfish-19-lite-single.js";
+if (window.top !== window.self) {
+  document.body.textContent = "repsachess не открывается внутри другого сайта.";
+  throw new Error("repsachess embedding is blocked.");
+}
 const fullEngineUrl = APP_BASE_PATH + "engine/full/stockfish-19-single.js";
-const engine = new UciEngine(preferFullEngine ? fullEngineUrl : liteEngineUrl, preferFullEngine ? liteEngineUrl : null);
+const engine = new UciEngine(fullEngineUrl);
+engine.onProgress = (progress) => {
+  if (!progress || state.finalResult) return;
+  const percent = Math.max(0, Math.min(100, Math.round(Number(progress.percent) * 100)));
+  state.engineStatus = "Загрузка Stockfish 19 Full · " + percent + "%";
+  renderEngineViews();
+};
 let toastTimer;
 let progressTimer;
+let editorPreviewTimer;
 let deferredInstallPrompt = null;
+const boundSquares = new WeakSet();
 let state = {
   root: null,
   current: null,
@@ -36,14 +48,24 @@ let state = {
   dragSource: null,
   suppressNextClick: false,
   analysisId: 0,
+  analysisController: null,
+  finalResult: null,
+  objectiveBest: null,
+  objectiveSecond: null,
+  liveObjectiveDepth: 0,
   renderDeferred: false,
   engineStatus: "Загрузка Stockfish",
-  engineDepth: 24,
+  engineDepth: 40,
+  engineProfile: "maximum",
   maxLoss: 50,
   candidates: [],
+  resultPositionId: null,
+  analysisProgressDepth: 0,
   best: null,
+  second: null,
   creative: null,
-  verifying: false,
+  analysisPaused: false,
+  arrowVisibility: { best: true, second: true, creative: true },
   modal: null,
   editor: null,
   pendingPromotion: null,
@@ -57,7 +79,9 @@ function escapeHtml(value) {
 }
 
 function pieceAt(piece) {
-  return piece ? PIECES[piece.color + piece.type] : "";
+  if (!piece) return "";
+  const symbol = PIECES[piece.color + piece.type];
+  return '<svg class="piece-svg" viewBox="0 0 45 45" aria-hidden="true"><use href="' + PIECE_SPRITE + "#" + symbol + '"></use></svg>';
 }
 
 function cloneBoard(board) {
@@ -68,12 +92,103 @@ function currentFen() {
   return state.current?.fen || START_FEN;
 }
 
+function analysisFen() {
+  return state.modal === "editor" && state.editor ? editorFen() : currentFen();
+}
+
 function currentGame() {
   return new Chess(currentFen());
 }
 
+function prepareResultPosition(fen) {
+  const positionId = canonicalPositionId(fen);
+  if (state.resultPositionId !== positionId) {
+    state.resultPositionId = positionId;
+    state.analysisController = null;
+    state.finalResult = null;
+    state.candidates = [];
+    state.analysisProgressDepth = 0;
+    state.liveObjectiveDepth = 0;
+    state.objectiveBest = null;
+    state.objectiveSecond = null;
+    state.best = null;
+    state.second = null;
+    state.creative = null;
+  }
+  return positionId;
+}
+
+function hasCompleteMultiPvSnapshot(lines, expectedPvs) {
+  return lines.length === expectedPvs && lines.every((line, index) =>
+    line.multipv === index + 1 && line.depth === lines[0]?.depth && line.bound == null);
+}
+
+function acceptCandidateSnapshot(lines, fen, expectedPvs) {
+  const positionId = prepareResultPosition(fen);
+  const normalized = lines.map((line) => ({ ...line, fen, positionId }));
+  const isComplete = hasCompleteMultiPvSnapshot(lines, expectedPvs);
+  if (!isComplete) return false;
+  const controller = state.analysisController;
+  if (!controller || controller.positionId !== positionId) return false;
+  if (!controller.acceptObjectiveSnapshot(normalized, expectedPvs)) return false;
+  state.candidates = normalized;
+  state.objectiveBest = normalized[0] || null;
+  state.objectiveSecond = normalized[1] || null;
+  state.analysisProgressDepth = controller.objectiveDepth;
+  state.liveObjectiveDepth = Math.max(state.liveObjectiveDepth, controller.objectiveDepth);
+  return true;
+}
+
+function legalMoveCount(fen) {
+  try { return new Chess(fen).moves().length; } catch { return 0; }
+}
+
+function publishFinalResult(reason = "target-reached") {
+  const controller = state.analysisController;
+  if (!controller?.objectiveSnapshot?.length) return false;
+  const result = controller.publishFinal({ reason });
+  if (!result) return false;
+  state.finalResult = result;
+  state.best = result.best;
+  state.second = result.second;
+  state.candidates = [...result.candidates];
+  state.creative = result.creative;
+  state.analysisProgressDepth = result.objectiveDepth;
+  return true;
+}
+
+function currentAnalysisConfig() {
+  return { profile: state.engineProfile, depth: state.engineDepth, maxLoss: state.maxLoss, engine: engine.profile };
+}
+
+function toggleAnalysisPause() {
+  if (state.analysisPaused) {
+    state.analysisPaused = false;
+    state.analysisController?.resume();
+    analyzeCurrent();
+    return;
+  }
+  if (!state.analysisController || state.finalResult) {
+    analyzeCurrent();
+    return;
+  }
+  state.analysisPaused = true;
+  engine.stop();
+  state.analysisController.stopManually();
+  publishFinalResult("manual-stop");
+  state.engineStatus = state.finalResult
+    ? (state.finalResult.partial ? "Частичный результат · остановлено на глубине " : "Готово · достигнута целевая глубина ") +
+      state.finalResult.objectiveDepth + "/" + state.engineDepth + " ply · " + engineName()
+    : "Остановлено · нет полного MultiPV-снимка для показа · " + engineName();
+  renderEngineViews();
+}
+
 function engineName() {
-  return engine.profile === "full" ? "Stockfish 19" : "Stockfish 19 Lite";
+  return "Stockfish 19 Full";
+}
+
+function candidateCountForProfile() {
+  return 10;
 }
 
 function createNode(fen, parent = null, move = null) {
@@ -100,16 +215,19 @@ function scoreForWhite(candidate, sideToMove) {
 }
 
 function scoreToHeight(candidate) {
+  if (!candidate) return 50;
+  let turn;
+  try { turn = new Chess(analysisFen()).turn(); } catch { return 50; }
   if (Array.isArray(candidate?.wdl) && candidate.wdl.length === 3) {
     const [wins, draws, losses] = candidate.wdl.map(Number);
     const total = wins + draws + losses;
     if (Number.isFinite(total) && total > 0) {
       const expectedForSideToMove = (wins + draws / 2) / total;
-      const expectedForWhite = currentGame().turn() === "w" ? expectedForSideToMove : 1 - expectedForSideToMove;
+      const expectedForWhite = turn === "w" ? expectedForSideToMove : 1 - expectedForSideToMove;
       return Math.max(4, Math.min(96, 4 + expectedForWhite * 92));
     }
   }
-  const cp = scoreForWhite(candidate, currentGame().turn());
+  const cp = scoreForWhite(candidate, turn);
   return Math.max(4, Math.min(96, 50 + cp / 18));
 }
 
@@ -126,22 +244,39 @@ function arrowPoints(uci) {
     : { x1: x1 + 0.5, y1: 7 - y1 + 0.5, x2: x2 + 0.5, y2: 7 - y2 + 0.5 };
 }
 
-function arrowSvg() {
+function arrowSvgContent() {
+  if (!state.finalResult) return '<defs></defs>';
   const arrows = [];
-  const add = (candidate, className, marker) => {
+  const add = (candidate, className, marker, offset = 0) => {
     const point = arrowPoints(candidate?.uci);
     if (!point) return;
+    const dx = point.x2 - point.x1;
+    const dy = point.y2 - point.y1;
+    const length = Math.hypot(dx, dy) || 1;
+    const ox = (-dy / length) * offset;
+    const oy = (dx / length) * offset;
     arrows.push(
-      '<line class="move-arrow ' + className + '" x1="' + point.x1 + '" y1="' + point.y1 +
-      '" x2="' + point.x2 + '" y2="' + point.y2 + '" marker-end="url(#' + marker + ')" />'
+      '<line class="move-arrow ' + className + '" x1="' + (point.x1 + ox) + '" y1="' + (point.y1 + oy) +
+      '" x2="' + (point.x2 + ox) + '" y2="' + (point.y2 + oy) + '" marker-end="url(#' + marker + ')" />'
     );
   };
-  add(state.best, "arrow-best", "arrow-blue");
-  if (state.creative?.uci !== state.best?.uci) add(state.creative, "arrow-creative", "arrow-violet");
-  return '<svg class="arrow-overlay" viewBox="0 0 8 8" aria-hidden="true">' +
-    '<defs><marker id="arrow-blue" markerWidth="5" markerHeight="5" refX="3.9" refY="2.5" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L5,2.5 L0,5 z" fill="#4ba5ff"/></marker>' +
+  const best = state.finalResult.best;
+  const second = state.finalResult.second;
+  const creative = state.finalResult.creative;
+  if (state.arrowVisibility.best) add(best, "arrow-best", "arrow-blue");
+  if (state.arrowVisibility.second && second?.uci !== best?.uci) add(second, "arrow-second", "arrow-gray");
+  if (state.arrowVisibility.creative && creative?.uci) {
+    const overlaps = creative.uci === best?.uci || creative.uci === second?.uci;
+    add(creative, "arrow-creative" + (overlaps ? " arrow-creative-overlap" : ""), "arrow-violet", overlaps ? 0.18 : 0);
+  }
+  return '<defs><marker id="arrow-blue" markerWidth="5" markerHeight="5" refX="3.9" refY="2.5" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L5,2.5 L0,5 z" fill="#4ba5ff"/></marker>' +
+    '<marker id="arrow-gray" markerWidth="5" markerHeight="5" refX="3.9" refY="2.5" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L5,2.5 L0,5 z" fill="#c4cbd0"/></marker>' +
     '<marker id="arrow-violet" markerWidth="5" markerHeight="5" refX="3.9" refY="2.5" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L5,2.5 L0,5 z" fill="#b487ff"/></marker></defs>' +
-    arrows.join("") + "</svg>";
+    arrows.join("");
+}
+
+function arrowSvg() {
+  return '<svg class="arrow-overlay" viewBox="0 0 8 8" aria-hidden="true">' + arrowSvgContent() + "</svg>";
 }
 
 function boardMarkup(game, options = {}) {
@@ -179,19 +314,51 @@ function boardMarkup(game, options = {}) {
         (selected ? " selected-square" : "") + (last ? " last-square" : "") + (checkedKing ? " check-square" : "");
       const rankLabel = visualCol === 0 ? '<span class="coordinate rank-coordinate">' + rank + "</span>" : "";
       const fileLabel = visualRow === 7 ? '<span class="coordinate file-coordinate">' + String.fromCharCode(97 + boardCol) + "</span>" : "";
-      const trayPiece = editing && state.editor.tray && state.editor.tray.color === "w" ? " tray-target" : "";
+      const trayPiece = "";
       cells.push(
         '<button class="' + className + trayPiece + '" type="button" data-square="' + square +
-        '" aria-label="' + square + (piece ? " " + piece.color + piece.type : " пусто") + '"' +
-        (piece ? ' draggable="true"' : "") + ">" +
+        '" aria-label="' + square + (piece ? " " + piece.color + piece.type : " пусто") + '" draggable="false">' +
         rankLabel + (piece ? '<span class="piece ' + (piece.color === "w" ? "white-piece" : "black-piece") +
-          (editing ? " editor-piece" : "") + '" draggable="' + String(!editing) + '">' + pieceAt(piece) + "</span>" : "") +
+          (editing ? " editor-piece" : "") + '" draggable="false">' + pieceAt(piece) + "</span>" : "") +
         fileLabel + "</button>"
       );
     }
   }
   return '<div class="board-grid' + (editing ? " editor-board" : "") + '" data-board="true">' +
-    cells.join("") + (editing ? "" : arrowSvg()) + "</div>";
+    cells.join("") + ((!editing || state.editor.preview) ? arrowSvg() : "") + "</div>";
+}
+
+function syncBoardGrid(target, source) {
+  if (!target || !source) return;
+  const oldCells = new Map([...target.querySelectorAll(":scope > .square")].map((cell) => [cell.dataset.square, cell]));
+  const oldOverlay = target.querySelector(":scope > .arrow-overlay");
+  target.className = source.className;
+  let index = 0;
+  for (const freshCell of source.querySelectorAll(":scope > .square")) {
+    let cell = oldCells.get(freshCell.dataset.square);
+    if (cell) {
+      oldCells.delete(freshCell.dataset.square);
+      if (cell.className !== freshCell.className) cell.className = freshCell.className;
+      if (cell.getAttribute("aria-label") !== freshCell.getAttribute("aria-label")) {
+        cell.setAttribute("aria-label", freshCell.getAttribute("aria-label") || "");
+      }
+      if (cell.innerHTML !== freshCell.innerHTML) cell.innerHTML = freshCell.innerHTML;
+    } else {
+      cell = freshCell.cloneNode(true);
+    }
+    const currentAtIndex = target.children[index] || null;
+    if (cell !== currentAtIndex) target.insertBefore(cell, currentAtIndex);
+    index += 1;
+  }
+  for (const cell of oldCells.values()) cell.remove();
+  const freshOverlay = source.querySelector(":scope > .arrow-overlay");
+  if (freshOverlay) {
+    const overlay = oldOverlay || freshOverlay.cloneNode(true);
+    if (oldOverlay && oldOverlay.innerHTML !== freshOverlay.innerHTML) oldOverlay.innerHTML = freshOverlay.innerHTML;
+    if (target.lastElementChild !== overlay) target.appendChild(overlay);
+  } else {
+    oldOverlay?.remove();
+  }
 }
 
 function moveSan(fen, uci) {
@@ -213,16 +380,17 @@ function renderCandidates() {
     return '<div class="empty-analysis"><span class="pulse-dot"></span><span>' +
       escapeHtml(state.engineStatus) + "</span></div>";
   }
-  const fen = currentFen();
-  return '<div class="candidate-list">' + state.candidates.slice(0, 8).map((candidate, index) => {
+  const fen = analysisFen();
+  return (!state.finalResult ? '<p class="candidate-note">Предварительные линии · пока не окончательные рекомендации.</p>' : "") +
+    '<div class="candidate-list">' + state.candidates.slice(0, 10).map((candidate, index) => {
     const san = moveSan(fen, candidate.uci);
-    const selected = state.creative?.uci === candidate.uci ? " candidate-creative" :
-      state.best?.uci === candidate.uci ? " candidate-best" : "";
+    const selected = state.finalResult?.creative?.uci === candidate.uci ? " candidate-creative" :
+      state.finalResult?.best?.uci === candidate.uci ? " candidate-best" : "";
     return '<div class="candidate-row' + selected + '">' +
       '<span class="candidate-number">' + String(index + 1).padStart(2, "0") + "</span>" +
       '<span class="candidate-san">' + escapeHtml(san) + "</span>" +
       '<span class="candidate-line">' + escapeHtml(readPrincipalVariation(fen, candidate.pv).slice(1, 5).join(" ")) + "</span>" +
-      '<span class="candidate-eval">' + escapeHtml(formatEvaluation(candidate, currentGame().turn())) + "</span>" +
+      '<span class="candidate-eval">' + escapeHtml(formatEvaluation(candidate, new Chess(fen).turn())) + "</span>" +
       "</div>";
   }).join("") + "</div>";
 }
@@ -247,6 +415,89 @@ function renderMoveHistory() {
   return movePairs.join("");
 }
 
+function secondRecommendationMarkup() {
+  if (!state.second?.uci) return "";
+  return '<div class="recommendation-item second-item"><span class="recommendation-label"><span class="legend-dot gray-dot"></span>Второй ход · Stockfish №2</span>' +
+    '<strong class="recommendation-move">' + escapeHtml(moveSan(analysisFen(), state.second.uci)) + "</strong>" +
+    '<span class="recommendation-eval">' + escapeHtml(formatEvaluation(state.second, new Chess(analysisFen()).turn())) + " · Stockfish</span></div>";
+}
+
+function creativeRecommendationMarkup() {
+  const candidate = state.finalResult?.creative;
+  if (!candidate?.uci) {
+    const message = state.finalResult
+      ? "Безопасный вариант Stockfish после №2 не найден."
+      : "Вариант Stockfish появится после полного анализа.";
+    return '<div class="creative-empty"><span class="legend-dot violet-dot"></span><span>' + message + "</span></div>";
+  }
+  const move = moveSan(analysisFen(), candidate.uci);
+  const lostCp = Number.isFinite(candidate.loss) ? candidate.loss : evaluationLoss(state.finalResult.best, candidate);
+  return '<div class="recommendation-item creative-item"><span class="recommendation-label"><span class="legend-dot violet-dot"></span>' +
+    "Творческий слот · Stockfish №" + candidate.multipv + "</span>" +
+    '<strong class="recommendation-move">' + escapeHtml(move) + "</strong>" +
+    '<span class="recommendation-eval">' + escapeHtml(formatEvaluation(candidate, new Chess(analysisFen()).turn())) +
+    " · Stockfish №" + candidate.multipv + " · −" + (Number.isFinite(lostCp) ? (lostCp / 100).toFixed(2) : "—") +
+    " · глубина " + candidate.depth + " ply</span></div>";
+}
+
+function renderEngineViews() {
+  const engineText = rootElement.querySelector(".engine-state-text");
+  if (engineText) engineText.textContent = state.engineStatus;
+  rootElement.querySelector(".engine-state")?.classList.toggle("error-state", /ошиб|недост/i.test(state.engineStatus));
+
+  let game;
+  try { game = new Chess(analysisFen()); } catch { game = currentGame(); }
+  const evaluation = rootElement.querySelector("#eval-value");
+  if (evaluation) evaluation.textContent = formatEvaluation(state.best, game.turn());
+  const fill = rootElement.querySelector(".eval-white-fill");
+  if (fill) {
+    fill.style.height = (state.finalResult ? scoreToHeight(state.best) : 0) + "%";
+    fill.classList.toggle("eval-from-top", state.flipped);
+    fill.classList.toggle("eval-from-bottom", !state.flipped);
+  }
+
+  const board = rootElement.querySelector(".editor-screen .board-grid") || rootElement.querySelector(".board-grid");
+  if (board) {
+    let overlay = board.querySelector(".arrow-overlay");
+    const hasVisibleArrow = (state.arrowVisibility.best && state.best?.uci) ||
+      (state.arrowVisibility.second && state.second?.uci) ||
+      (state.arrowVisibility.creative && state.creative?.uci);
+    const editing = state.modal === "editor" && state.editor;
+    const showArrows = hasVisibleArrow && (!editing || state.editor.preview);
+    if (!overlay && showArrows) {
+      board.insertAdjacentHTML("beforeend", arrowSvg());
+      overlay = board.querySelector(".arrow-overlay");
+    }
+    if (overlay) overlay.innerHTML = showArrows ? arrowSvgContent() : "";
+  }
+
+  const bestMove = rootElement.querySelector("#best-move");
+  if (bestMove) bestMove.textContent = state.best?.uci ? moveSan(analysisFen(), state.best.uci) : "—";
+  const bestEval = rootElement.querySelector("#best-eval");
+  if (bestEval) bestEval.textContent = formatEvaluation(state.best, game.turn()) + " · Stockfish";
+  const secondSlot = rootElement.querySelector("#second-slot");
+  if (secondSlot) secondSlot.innerHTML = secondRecommendationMarkup();
+  const creativeSlot = rootElement.querySelector("#creative-slot");
+  if (creativeSlot) creativeSlot.innerHTML = creativeRecommendationMarkup();
+  const depth = rootElement.querySelector("#analysis-depth");
+  if (depth) depth.textContent = (state.finalResult?.objectiveDepth || state.analysisController?.objectiveCurrentDepth || "—") + " ply";
+  const candidateLines = rootElement.querySelector("#candidate-lines");
+  if (candidateLines) candidateLines.innerHTML = renderCandidates();
+  const analysisButton = rootElement.querySelector("[data-action='toggle-analysis']");
+  if (analysisButton) {
+    analysisButton.textContent = state.analysisPaused ? "Продолжить" :
+      state.finalResult ? "Повторить анализ" : "Остановить анализ";
+    analysisButton.setAttribute("aria-pressed", String(state.analysisPaused));
+  }
+  const editorStatus = rootElement.querySelector("#editor-preview-state");
+  if (editorStatus && state.editor) editorStatus.textContent = state.editor.status || state.engineStatus;
+  const editorError = rootElement.querySelector("#editor-error");
+  if (editorError && state.editor) {
+    editorError.textContent = state.editor.error || "";
+    editorError.classList.toggle("hidden", !state.editor.error);
+  }
+}
+
 function editorRights() {
   const rights = state.editor.rights;
   return '<div class="castling-options">' +
@@ -256,48 +507,65 @@ function editorRights() {
     ).join("") + "</div>";
 }
 
+function editorPieceTray(color) {
+  const editor = state.editor;
+  const ids = color === "b"
+    ? ["bk", "bq", "br", "bb", "bn", "bp"]
+    : ["wk", "wq", "wr", "wb", "wn", "wp"];
+  return '<div class="editor-piece-tray ' + (color === "b" ? "black-tray" : "white-tray") + '" aria-label="' +
+    (color === "b" ? "Чёрные фигуры" : "Белые фигуры") + '">' + ids.map((id) =>
+      '<button class="palette-piece' + (editor.tray && editor.tray.color + editor.tray.type === id ? " active" : "") +
+      '" data-piece="' + id + '" title="' + id + '">' + pieceAt({ color: id[0], type: id[1] }) + "</button>"
+    ).join("") + "</div>";
+}
+
 function editorMarkup() {
   const editor = state.editor;
-  const palette = ["wk", "wq", "wr", "wb", "wn", "wp", "bk", "bq", "br", "bb", "bn", "bp"];
-  return '<div class="modal-backdrop" data-dismiss="true"><section class="modal editor-modal" role="dialog" aria-modal="true" aria-labelledby="editor-title">' +
-    '<div class="modal-heading"><div><p class="eyebrow">POSITION LAB</p><h2 id="editor-title">Редактор позиции</h2></div>' +
-    '<button class="icon-button" data-action="close-modal" aria-label="Закрыть">×</button></div>' +
-    '<p class="modal-copy">Выберите фигуру для установки или коснитесь фигуры на доске, чтобы переместить её.</p>' +
-    '<div class="editor-layout"><div class="editor-board-wrap">' + boardMarkup(null, { editing: true }) + "</div>" +
-    '<div class="editor-tools"><div class="tool-section"><h3>Фигуры</h3><div class="piece-palette">' +
-    palette.map((id) => '<button class="palette-piece' + (editor.tray && typeof editor.tray === "object" && editor.tray.color + editor.tray.type === id ? " active" : "") +
-      '" data-piece="' + id + '" title="' + id + '">' + PIECES[id] + "</button>").join("") +
-    '<button class="palette-piece' + (editor.tray === "move" ? " active" : "") + '" data-piece="move" title="Переместить">↔</button>' +
-    '<button class="palette-piece erase-tool' + (editor.tray === "erase" ? " active" : "") + '" data-piece="erase" title="Удалить">⌫</button>' +
-    "</div></div>" +
-    '<div class="tool-section"><h3>Позиция</h3><div class="segmented">' +
+  return '<div class="editor-screen"><header class="editor-topbar"><button class="icon-button" data-action="close-modal" aria-label="Назад">←</button>' +
+    '<div><span class="brand-word">repsachess</span><span class="editor-title" id="editor-title">Редактор позиции</span></div>' +
+    '<button class="primary-button editor-apply-top" data-action="analyze-position">Анализировать</button></header>' +
+    '<main class="editor-main" role="dialog" aria-modal="true" aria-labelledby="editor-title"><section class="editor-board-column">' +
+    editorPieceTray("b") + '<div class="editor-board-wrap">' + boardMarkup(null, { editing: true }) + "</div>" +
+    editorPieceTray("w") + '<div class="editor-quick-tools">' +
+    '<button class="palette-piece' + (editor.tray === "move" ? " active" : "") + '" data-piece="move" title="Переместить" aria-label="Переместить">↔</button>' +
+    '<button class="palette-piece erase-tool' + (editor.tray === "erase" ? " active" : "") + '" data-piece="erase" title="Удалить" aria-label="Удалить">⌫</button>' +
+    '<button class="palette-piece" data-action="editor-undo" title="Отменить" aria-label="Отменить">↶</button>' +
+    '<button class="palette-piece" data-action="editor-redo" title="Повторить" aria-label="Повторить">↷</button>' +
+    '<button class="subtle-button" data-action="editor-flip">Перевернуть</button>' +
+    '<button class="subtle-button" data-action="editor-clear">Очистить</button>' +
+    '<button class="subtle-button" data-action="editor-reset">Начальная позиция</button></div>' +
+    '<div class="editor-preview-state" id="editor-preview-state" role="status">' + escapeHtml(editor.status || (editor.preview ? "Предпросмотр анализа включён." : "Предпросмотр анализа выключен.")) + "</div></section>" +
+    '<aside class="editor-tools">' +
+    '<div class="tool-section"><h3>Очередь хода</h3><div class="segmented">' +
     '<button data-turn="w" class="' + (editor.turn === "w" ? "active" : "") + '">Ход белых</button>' +
     '<button data-turn="b" class="' + (editor.turn === "b" ? "active" : "") + '">Ход чёрных</button></div>' +
-    '<button class="subtle-button full-width" data-action="editor-flip">Перевернуть доску</button>' +
-    '<button class="subtle-button full-width" data-action="editor-clear">Очистить доску</button>' +
-    '<button class="subtle-button full-width" data-action="editor-reset">Начальная расстановка</button></div>' +
+    '<label class="check-option editor-preview-toggle"><input id="editor-preview-toggle" type="checkbox"' + (editor.preview ? " checked" : "") +
+    '><span>Предпросмотр анализа</span></label></div>' +
     '<div class="tool-section"><h3>Рокировка</h3>' + editorRights() + "</div>" +
     '<div class="tool-section"><h3>Взятие на проходе</h3><input class="text-field" id="editor-ep" maxlength="2" placeholder="—" value="' +
     escapeHtml(editor.ep === "-" ? "" : editor.ep) + '"><p class="field-hint">Например, e3</p></div>' +
     '<div class="tool-section"><h3>FEN</h3><input class="text-field" id="editor-fen" value="' +
     escapeHtml(editor.fenDraft ?? positionFromEditor(editor.board, editor.turn, editor.rights, editor.ep, editor.halfmove, editor.fullmove)) + '">' +
-    '<button class="subtle-button full-width" data-action="load-fen">Загрузить FEN</button></div>' +
-    (editor.error ? '<p class="inline-error">' + escapeHtml(editor.error) + "</p>" : "") +
-    '<button class="primary-button full-width" data-action="analyze-position">Применить и анализировать</button></div></div></section></div>';
+    '<button class="subtle-button full-width" data-action="load-fen">Загрузить FEN</button>' +
+    '<button class="subtle-button full-width" data-action="copy-fen">Копировать FEN</button></div>' +
+    '<p id="editor-error" class="inline-error' + (editor.error ? "" : " hidden") + '" role="alert">' + escapeHtml(editor.error) + "</p>" +
+    '<button class="primary-button full-width editor-apply-bottom" data-action="analyze-position">Применить позицию и открыть анализ</button></aside></main></div>';
 }
 
 function settingsMarkup() {
   return '<div class="modal-backdrop" data-dismiss="true"><section class="modal settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">' +
-    '<div class="modal-heading"><div><p class="eyebrow">ENGINE</p><h2 id="settings-title">Настройки анализа</h2></div>' +
+    '<div class="modal-heading"><div><p class="eyebrow">ДВИЖОК</p><h2 id="settings-title">Настройки анализа</h2></div>' +
     '<button class="icon-button" data-action="close-modal" aria-label="Закрыть">×</button></div>' +
-    '<div class="setting-row"><div><strong>Глубина</strong><span>Чем выше глубина, тем дольше расчёт</span></div>' +
-    '<output id="depth-value">' + state.engineDepth + "</output></div>" +
-    '<input id="depth-control" type="range" min="8" max="40" step="1" value="' + state.engineDepth + '">' +
-    '<p class="field-hint">Сначала показывается быстрый лучший ход, затем углубляются кандидаты. Полная нейросеть включается автоматически на устройствах от 4 ГБ памяти; при ошибке используется Lite.</p>' +
+    '<div class="setting-row"><div><strong>Stockfish Full</strong><span>Целевая глубина 40 ply</span></div></div>' +
+    '<p class="field-hint">Прогресс отображается во время единого полного анализа позиции.</p>' +
     '<div class="setting-row"><div><strong>Допустимая потеря</strong><span>Максимальная разница от лучшего хода</span></div>' +
     '<output id="loss-value">' + (state.maxLoss / 100).toFixed(2) + "</output></div>" +
     '<input id="loss-control" type="range" min="0" max="50" step="5" value="' + state.maxLoss + '">' +
     '<p class="field-hint">Лимит меньше 0.50 пешки в равных и критических позициях.</p>' +
+    '<div class="tool-section"><h3>Стрелки</h3>' +
+    [["best", "Синий · лучший ход"], ["second", "Серый · второй ход"], ["creative", "Фиолетовый · творческий ход"]].map(([key, label]) =>
+      '<label class="check-option"><input type="checkbox" data-arrow="' + key + '"' + (state.arrowVisibility[key] ? " checked" : "") +
+      '><span>' + label + "</span></label>").join("") + "</div>" +
     '<button class="primary-button full-width" data-action="apply-settings">Сохранить настройки</button></section></div>';
 }
 
@@ -305,7 +573,7 @@ function promotionMarkup() {
   return '<div class="modal-backdrop promotion-backdrop"><section class="modal promotion-modal" role="dialog" aria-modal="true">' +
     '<h2>Превращение пешки</h2><p>Выберите фигуру</p><div class="promotion-options">' +
     ["q", "r", "b", "n"].map((type) => '<button data-promotion="' + type + '">' +
-      PIECES[(state.pendingPromotion?.color || "w") + type] + "</button>").join("") +
+      pieceAt({ color: state.pendingPromotion?.color || "w", type }) + "</button>").join("") +
     "</div></section></div>";
 }
 
@@ -316,71 +584,118 @@ function modalMarkup() {
   return "";
 }
 
+function renderBoardOnly() {
+  const existing = rootElement.querySelector(".board-column > .board-and-eval .board-grid");
+  if (!existing) return render();
+  const template = document.createElement("template");
+  template.innerHTML = boardMarkup(currentGame());
+  syncBoardGrid(existing, template.content.firstElementChild);
+}
+
+function syncEditorDom() {
+  const editor = state.editor;
+  const screen = rootElement.querySelector(".editor-screen");
+  if (!editor || !screen) return false;
+  const oldBoard = screen.querySelector(".editor-board");
+  if (oldBoard) {
+    const template = document.createElement("template");
+    template.innerHTML = boardMarkup(null, { editing: true });
+    syncBoardGrid(oldBoard, template.content.firstElementChild);
+  }
+  screen.querySelectorAll("[data-piece]").forEach((button) => {
+    const value = button.dataset.piece;
+    const active = editor.tray === value || (typeof editor.tray === "object" && editor.tray && editor.tray.color + editor.tray.type === value);
+    button.classList.toggle("active", Boolean(active));
+  });
+  screen.querySelectorAll("[data-turn]").forEach((button) => button.classList.toggle("active", button.dataset.turn === editor.turn));
+  screen.querySelectorAll("[data-right]").forEach((input) => { input.checked = Boolean(editor.rights[input.dataset.right]); });
+  const epInput = screen.querySelector("#editor-ep");
+  if (epInput && document.activeElement !== epInput) epInput.value = editor.ep || "";
+  const fenInput = screen.querySelector("#editor-fen");
+  if (fenInput && document.activeElement !== fenInput) fenInput.value = editor.fenDraft ?? editorFen();
+  const preview = screen.querySelector("#editor-preview-toggle");
+  if (preview) preview.checked = Boolean(editor.preview);
+  const status = screen.querySelector("#editor-preview-state");
+  if (status) status.textContent = editor.status || state.engineStatus;
+  const error = screen.querySelector("#editor-error");
+  if (error) {
+    error.textContent = editor.error || "";
+    error.classList.toggle("hidden", !editor.error);
+  }
+  return true;
+}
+
 function render() {
   if (state.dragSource) {
     state.renderDeferred = true;
     return;
   }
   state.renderDeferred = false;
+  if (state.modal === "editor" && syncEditorDom()) return;
   const game = currentGame();
   const turn = game.turn() === "w" ? "Ход белых" : "Ход чёрных";
-  const height = scoreToHeight(state.best);
+  const height = state.finalResult ? scoreToHeight(state.best) : 0;
   const sideToMove = game.turn();
   const evalText = formatEvaluation(state.best, currentGame().turn());
   const path = currentPath();
   const branches = state.current.children;
   const errorState = state.engineStatus.toLowerCase().includes("ошиб") || state.engineStatus.toLowerCase().includes("недост");
 
+  const previousBoard = rootElement.querySelector(".board-grid");
   rootElement.innerHTML = [
     '<main class="app-shell">',
-    '<header class="topbar"><a class="brand" href="' + APP_BASE_PATH + '" aria-label="repsachess — главная"><span class="brand-mark">r</span><span class="brand-word">repsachess</span><span class="brand-sub">ANALYSIS</span></a>',
+    '<header class="topbar"><a class="brand" href="' + APP_BASE_PATH + '" aria-label="repsachess — главная"><span class="brand-mark">r</span><span class="brand-word">repsachess</span><span class="brand-sub">АНАЛИЗ</span></a>',
     '<div class="top-actions"><span class="online-badge"><span class="status-led"></span>Локально</span>',
     '<button class="subtle-button header-button" data-action="open-editor">Создать позицию</button>',
     '<button class="icon-button flip-header" data-action="flip" aria-label="Перевернуть доску" title="Перевернуть доску">⇅</button>',
     '<button class="icon-button" data-action="toggle-menu" aria-label="Меню">⋮</button>',
     (state.menuOpen ? '<div class="menu-popover"><button data-action="open-editor">Редактор позиции</button><button data-action="open-settings">Настройки анализа</button><button data-action="import-fen">Ввести FEN</button><button data-action="reset-board">Начальная позиция</button><button data-action="install-app" class="' + (deferredInstallPrompt ? "" : "hidden") + '">Установить repsachess</button></div>' : ""),
     "</div></header>",
-    '<section class="page-heading"><div><p class="eyebrow">OFFLINE CHESS ANALYSIS</p><h1>Позиция под контролем.</h1><p class="page-subtitle">Точный расчёт Stockfish и творческий выбор без риска зевка.</p></div>',
+    '<section class="page-heading"><div><p class="eyebrow">repsachess · АНАЛИЗ</p><h1>Шахматный анализ</h1></div>',
     '<div class="session-chip"><span class="session-icon">◈</span><span>Позиция этого сеанса</span></div></section>',
     '<section class="workspace"><div class="board-column"><div class="board-toolbar"><div class="turn-indicator"><span class="turn-dot ' + (sideToMove === "w" ? "white-turn" : "black-turn") + '"></span><span>' + turn + '</span></div>',
-    '<div class="engine-state ' + (errorState ? "error-state" : "") + '"><span class="pulse-dot"></span>' + escapeHtml(state.engineStatus) + "</div></div>",
-    '<div class="board-and-eval"><div class="board-frame">' + boardMarkup(game) + '</div><div class="evaluation-column"><span class="eval-value">' + escapeHtml(evalText) + '</span>',
+    '<div class="engine-state ' + (errorState ? "error-state" : "") + '"><span class="pulse-dot"></span><span class="engine-state-text">' + escapeHtml(state.engineStatus) + "</span></div></div>",
+    '<div class="board-and-eval"><div class="board-frame">' + boardMarkup(game) + '</div><div class="evaluation-column' + (state.flipped ? " board-flipped" : "") + '"><span class="eval-value" id="eval-value">' + escapeHtml(evalText) + '</span>',
     '<div class="evaluation-bar" aria-label="Оценка Stockfish"><div class="eval-white-fill eval-from-' + evaluationBarAnchor(state.flipped) + '" style="height:' + height + '%"></div><div class="eval-center"></div></div>',
-    '<span class="eval-side-label">БЕЛЫЕ</span><span class="eval-side-label dark-label">ЧЁРНЫЕ</span></div></div>',
+    '<span class="eval-side-label eval-white-label">БЕЛЫЕ</span><span class="eval-side-label eval-black-label">ЧЁРНЫЕ</span></div></div>',
     '<div class="board-controls"><button data-action="first" title="Начало" aria-label="Начало">|◀</button><button data-action="back" title="Назад" aria-label="Назад">←</button>',
     '<span class="ply-counter">' + path.length + " / " + Math.max(path.length, countNodes(state.root) - 1) + '</span>',
     '<button data-action="forward" title="Вперёд" aria-label="Вперёд">→</button><button data-action="last" title="Последняя позиция" aria-label="Последняя позиция">▶|</button>',
     '<span class="control-divider"></span><button data-action="flip" title="Перевернуть" aria-label="Перевернуть">⇅</button>',
     '<button class="editor-control" data-action="open-editor"><span>＋</span> Редактор доски</button>',
-    '<button class="fen-control" data-action="import-fen" title="Ввести FEN">FEN</button></div>',
-    '<div class="history-panel"><div class="panel-heading"><div><p class="eyebrow">MOVE HISTORY</p><h2>Ходы и варианты</h2></div>',
+    '<button class="fen-control" data-action="import-fen" title="Ввести FEN">FEN</button>',
+    ('<button class="continuous-control" data-action="toggle-analysis">' +
+      (state.analysisPaused ? "Продолжить" : state.finalResult ? "Повторить анализ" : "Остановить анализ") + '</button>'), '</div>',
+    "</div>",
+    '<aside class="analysis-column"><section class="recommendation-card"><div class="panel-heading"><div><p class="eyebrow">РЕКОМЕНДАЦИИ</p><h2>Подсказки</h2></div><button class="icon-button compact" data-action="open-settings" title="Настройки">⚙</button></div>',
+    '<div class="recommendation-item best-item"><span class="recommendation-label"><span class="legend-dot blue-dot"></span>Лучший ход · Stockfish №1</span>',
+    '<strong class="recommendation-move" id="best-move">' + escapeHtml(state.best ? moveSan(currentFen(), state.best.uci) : "—") + '</strong>',
+    '<span class="recommendation-eval" id="best-eval">' + escapeHtml(formatEvaluation(state.best, currentGame().turn())) + " · Stockfish</span></div>",
+    '<div id="second-slot">' + secondRecommendationMarkup() + "</div>",
+    '<div id="creative-slot">' + creativeRecommendationMarkup() + "</div>",
+    '<div class="recommendation-footer"><span>Сторона хода</span><strong>' + turn + "</strong></div></section>",
+    '<section class="candidates-card"><div class="panel-heading"><div><p class="eyebrow">ВАРИАНТЫ</p><h2>Линии анализа</h2></div><span class="depth-tag" id="analysis-depth">' + (state.finalResult?.objectiveDepth || state.analysisController?.objectiveCurrentDepth || "—") + " ply</span></div>",
+    '<div id="candidate-lines">' + renderCandidates() + "</div>",
+    '<div class="candidate-note">Творческие варианты проходят проверку оценки. Движок работает на устройстве.</div></section>',
+    '<div class="privacy-note"><span class="privacy-icon">◉</span><span>Позиция и расчёт остаются на этом устройстве.</span></div></aside>',
+    '<div class="history-panel"><div class="panel-heading"><div><p class="eyebrow">ПАРТИЯ</p><h2>Ходы и варианты</h2></div>',
     '<span class="history-count">' + (path.length ? path.length + " ходов" : "Новая позиция") + "</span></div>",
     '<div class="move-list">' + renderMoveHistory() + "</div>",
     (branches.length ? '<div class="variation-row"><span>Варианты</span>' + branches.map((node, index) =>
       '<button class="variation-chip' + (state.current === node ? " active" : "") + '" data-branch="' + index + '">' +
       escapeHtml(node.move?.san || "Ход") + "</button>"
     ).join("") + "</div>" : ""),
-    "</div></div>",
-    '<aside class="analysis-column"><section class="recommendation-card"><div class="panel-heading"><div><p class="eyebrow">RECOMMENDATION</p><h2>Подсказки</h2></div><button class="icon-button compact" data-action="open-settings" title="Настройки">⚙</button></div>',
-    '<div class="recommendation-item best-item"><span class="recommendation-label"><span class="legend-dot blue-dot"></span>Лучший ход</span>',
-    '<strong class="recommendation-move">' + escapeHtml(state.best ? moveSan(currentFen(), state.best.uci) : "—") + '</strong>',
-    '<span class="recommendation-eval">' + escapeHtml(formatEvaluation(state.best, currentGame().turn())) + " · Stockfish</span></div>",
-    (state.creative && state.creative.uci !== state.best?.uci ?
-      '<div class="recommendation-item creative-item"><span class="recommendation-label"><span class="legend-dot violet-dot"></span>Творческий ход</span>' +
-      '<strong class="recommendation-move">' + escapeHtml(moveSan(currentFen(), state.creative.uci)) +
-      (state.creative.creativity >= 70 ? ' <span class="brilliant-mark">‼</span>' : "") + '</strong>' +
-      '<span class="recommendation-eval">' + escapeHtml(formatEvaluation(state.creative, currentGame().turn())) + " · repsachess " + state.creative.creativity + "/100</span></div>" :
-      '<div class="creative-empty"><span class="legend-dot violet-dot"></span><span>Для этой позиции нет безопасной творческой альтернативы.</span></div>'),
-    '<div class="recommendation-footer"><span>Сторона хода</span><strong>' + turn + "</strong></div></section>",
-    '<section class="candidates-card"><div class="panel-heading"><div><p class="eyebrow">MULTIPV</p><h2>Линии анализа</h2></div><span class="depth-tag">' + (state.candidates[0]?.depth || "—") + " ply</span></div>",
-    renderCandidates(),
-    '<div class="candidate-note">Творческие варианты проходят проверку оценки. Движок работает на устройстве.</div></section>',
-    '<div class="privacy-note"><span class="privacy-icon">◉</span><span>Позиция и расчёт остаются на этом устройстве.</span></div></aside></section>',
+    "</div></section>",
     '<footer class="footer"><span>repsachess <span class="footer-separator">·</span> ' + engineName() + '</span><span>Помощник для разрешённого анализа</span></footer>',
     modalMarkup(),
     '<div id="toast" class="toast" role="status" aria-live="polite"></div>',
     "</main>"
   ].join("");
+  const freshBoard = rootElement.querySelector(".board-grid");
+  if (previousBoard && freshBoard) {
+    syncBoardGrid(previousBoard, freshBoard);
+    freshBoard.replaceWith(previousBoard);
+  }
   attachHandlers();
 }
 
@@ -390,10 +705,26 @@ function countNodes(node) {
 }
 
 function renderThenAnalyze() {
-  state.candidates = [];
-  state.best = null;
-  state.creative = null;
-  state.verifying = false;
+  try {
+    const positionId = prepareResultPosition(currentFen());
+    const configKey = JSON.stringify(currentAnalysisConfig());
+    if (state.finalResult?.positionId === positionId && state.finalResult.configKey === configKey) {
+      render();
+      return;
+    }
+  } catch (error) {
+    state.resultPositionId = null;
+    state.engineStatus = "Позиция не поддерживается движком";
+    state.best = null;
+    state.second = null;
+    state.creative = null;
+    state.candidates = [];
+    state.analysisController = null;
+    state.finalResult = null;
+    render();
+    showToast(error.message || "Позиция не поддерживается движком.");
+    return;
+  }
   state.engineStatus = "Анализ позиции…";
   render();
   analyzeCurrent();
@@ -411,156 +742,125 @@ function outcomeStatus(outcome) {
 }
 
 function analyzeCurrent() {
-  const fen = currentFen();
   const analysisId = ++state.analysisId;
-  const isCurrentAnalysis = () => state.analysisId === analysisId && state.current?.fen === fen;
+  engine.stop();
+  state.analysisPaused = false;
+  let fen;
+  let positionId;
   let game;
   try {
-    game = validatePositionFen(fen);
+    game = validatePositionFen(currentFen());
+    fen = game.fen();
+    positionId = prepareResultPosition(fen);
   } catch (error) {
     engine.stop();
+    state.resultPositionId = null;
+    state.analysisController = null;
+    state.finalResult = null;
     state.candidates = [];
+    state.analysisProgressDepth = 0;
     state.best = null;
+    state.second = null;
     state.creative = null;
-    state.verifying = false;
     state.engineStatus = "Позиция не поддерживается движком";
-    render();
+    renderEngineViews();
     showToast(error.message || "Позиция не поддерживается движком.");
     return;
   }
+  state.finalResult = null;
+  state.best = null;
+  state.second = null;
+  state.creative = null;
+  state.objectiveBest = null;
+  state.objectiveSecond = null;
+  state.analysisProgressDepth = 0;
+  state.liveObjectiveDepth = 0;
+  state.analysisController = new AnalysisController({
+    analysisId,
+    fen,
+    config: currentAnalysisConfig(),
+    targetDepth: state.engineDepth
+  });
+  state.analysisController.setStatus("loading");
+  const isCurrentAnalysis = () => {
+    if (state.analysisId !== analysisId) return false;
+    try { return canonicalPositionId(currentFen()) === positionId; } catch { return false; }
+  };
   const path = currentPath();
   const historyNodes = path.length ? [state.root, ...path.slice(0, -1)] : [];
-  const historyFens = historyNodes.map((node) => node.fen);
-  const outcome = getPositionOutcome(game, historyFens);
+  const outcome = getPositionOutcome(game, historyNodes.map((node) => node.fen));
   if (outcome && outcome.type !== "claimable-draw") {
     engine.stop();
     state.candidates = [];
     state.best = null;
+    state.second = null;
     state.creative = null;
-    state.verifying = false;
+    state.finalResult = null;
     state.engineStatus = outcomeStatus(outcome);
-    render();
+    renderEngineViews();
     return;
   }
+
   const isCheck = game.isCheck();
   const claimNotice = outcome ? outcomeStatus(outcome) + " · " : "";
-  state.engineStatus = claimNotice + (isCheck ? "Шах · " : "") + "Быстрый поиск · " + engineName();
-  let lastUiUpdate = 0;
-  engine.requestAnalysis({
-    fen,
-    multipv: 1,
-    depth: 8,
-    onUpdate: (lines) => {
-      if (!isCurrentAnalysis()) return;
-      const now = Date.now();
-      if (now - lastUiUpdate < 350) return;
-      lastUiUpdate = now;
-      state.candidates = lines.map((line) => ({ ...line, fen }));
-      state.best = state.candidates[0] || null;
-      state.creative = null;
-      state.engineStatus = claimNotice + (isCheck ? "Шах · " : "") + "Предварительно · глубина " + (lines[0]?.depth || 0) + " · " + engineName();
-      render();
-    },
-    onComplete: (lines) => {
-      if (!isCurrentAnalysis()) return;
-      state.candidates = lines.map((line) => ({ ...line, fen }));
-      state.best = state.candidates[0] || null;
-      state.engineStatus = claimNotice + "Ищем кандидаты · предварительный ход найден · " + engineName();
-      render();
-      let candidateUiUpdate = 0;
-      engine.requestAnalysis({
-        fen,
-        multipv: 8,
-        depth: state.engineDepth,
-        onUpdate: (candidateLines) => {
-          if (!isCurrentAnalysis()) return;
-          const now = Date.now();
-          if (now - candidateUiUpdate < 500 && candidateLines[0]?.depth < state.engineDepth) return;
-          candidateUiUpdate = now;
-          state.candidates = candidateLines.map((line) => ({ ...line, fen }));
-          state.best = state.candidates[0] || state.best;
-          state.creative = null;
-          state.engineStatus = claimNotice + "Кандидаты · глубина " + (candidateLines[0]?.depth || 0) + " · " + engineName();
-          render();
-        },
-        onComplete: (candidateLines) => {
-          if (!isCurrentAnalysis()) return;
-          state.candidates = candidateLines.map((line) => ({ ...line, fen }));
-          state.best = state.candidates[0] || state.best;
-          const creative = chooseCreativeCandidate(state.candidates, state.maxLoss);
-          state.creative = null;
-          if (creative) {
-            verifyCreativeCandidate(fen, claimNotice, analysisId, creative);
-            return;
-          }
-          state.engineStatus = claimNotice + (isCheck ? "Шах · глубина " : "Готово · глубина ") + (candidateLines[0]?.depth || 0) + " · " + engineName();
-          render();
-        },
-        onError: (message) => {
-          if (!isCurrentAnalysis()) return;
-          state.engineStatus = "Ошибка движка";
-          render();
-          showToast(message || "Stockfish не смог проанализировать позицию.");
+  state.engineStatus = claimNotice + (isCheck ? "Шах · " : "") + "Финальный анализ · цель 40 ply · " + engineName();
+  const fail = (message) => {
+    if (!isCurrentAnalysis()) return;
+    state.analysisController?.fail(message || "Stockfish не смог проанализировать позицию.");
+    state.engineStatus = "Ошибка движка";
+    renderEngineViews();
+    showToast(message || "Stockfish не смог проанализировать позицию.");
+  };
+  const runDeepCandidatePass = () => {
+    if (!isCurrentAnalysis()) return;
+    const expectedPvs = Math.min(candidateCountForProfile(), game.moves().length || 1);
+    state.engineStatus = claimNotice + "Финальный анализ · цель 40 ply · " + engineName();
+    renderEngineViews();
+    engine.requestAnalysis({
+      fen,
+      multipv: expectedPvs,
+      depth: state.engineDepth,
+      onUpdate: (lines) => {
+        if (!isCurrentAnalysis()) return;
+        // Keep complete intermediate snapshots only for manual stop; do not
+        // expose changing arrows or evaluation before the 40-ply result.
+        acceptCandidateSnapshot(lines, fen, expectedPvs);
+        const previousDepth = state.analysisProgressDepth;
+        const reportedDepth = Math.max(0, ...lines.map((line) => Number(line.depth) || 0));
+        state.analysisController?.reportObjectiveProgress(reportedDepth);
+        state.analysisProgressDepth = Math.max(state.analysisProgressDepth, state.analysisController?.objectiveCurrentDepth || 0);
+        state.best = null;
+        state.second = null;
+        state.creative = null;
+        state.objectiveBest = null;
+        state.objectiveSecond = null;
+        state.candidates = [];
+        if (state.analysisProgressDepth > previousDepth) {
+          state.engineStatus = claimNotice + "Анализ Full · " + state.analysisProgressDepth + "/" + state.engineDepth + " ply · " + engineName();
+          renderEngineViews();
         }
-      });
-    },
-    onError: (message) => {
-      if (!isCurrentAnalysis()) return;
-      state.engineStatus = "Ошибка движка";
-      render();
-      showToast(message || "Stockfish не смог проанализировать позицию.");
-    }
-  });
-}
-
-function verifyCreativeCandidate(fen, statusPrefix = "", analysisId = state.analysisId, creativeCandidate = state.creative) {
-  const isCurrentAnalysis = () => state.analysisId === analysisId && state.current?.fen === fen;
-  if (!state.best?.uci || !creativeCandidate?.uci || state.best.uci === creativeCandidate.uci) return;
-  state.verifying = true;
-  state.creative = null;
-  state.engineStatus = statusPrefix + "Проверяем творческий ход…";
-  render();
-  const verificationDepth = Math.min(40, Math.max(state.engineDepth, state.best.depth || 0) + 2);
-  engine.requestAnalysis({
-    fen,
-    multipv: 2,
-    depth: verificationDepth,
-    rootMoves: [state.best.uci, creativeCandidate.uci],
-    onUpdate: (lines) => {
-      if (!isCurrentAnalysis() || !lines[0]) return;
-      state.engineStatus = statusPrefix + "Проверка ходов · глубина " + lines[0].depth + " · " + engineName();
-    },
-    onComplete: (lines) => {
-      if (!isCurrentAnalysis()) return;
-      if (!lines[0]) {
-        state.creative = null;
-        state.verifying = false;
-        state.engineStatus = statusPrefix + "Готово · творческий ход отклонён";
-        render();
-        return;
-      }
-      const refinedLines = lines.map((line) => ({ ...line, fen }));
-      state.candidates = refinedLines;
-      state.best = refinedLines[0] || null;
-      const refinedCreative = chooseCreativeCandidate(refinedLines, state.maxLoss);
-      if (refinedCreative) {
-        state.creative = refinedCreative;
-        state.engineStatus = statusPrefix + "Ход проверен · глубина " + (lines[0]?.depth || 0) + " · " + engineName();
-      } else {
-        state.creative = null;
-        state.engineStatus = statusPrefix + "Творческий ход отклонён";
-      }
-      state.verifying = false;
-      render();
-    },
-    onError: () => {
-      if (!isCurrentAnalysis()) return;
-      state.creative = null;
-      state.verifying = false;
-      state.engineStatus = statusPrefix + "Готово · творческий ход не прошёл проверку";
-      render();
-    }
-  });
+      },
+      onComplete: (lines) => {
+        if (!isCurrentAnalysis()) return;
+        if (!acceptCandidateSnapshot(lines, fen, expectedPvs) || !publishFinalResult()) {
+          const reached = state.analysisController?.objectiveDepth || 0;
+          state.analysisController?.fail("Полный MultiPV на целевой глубине 40 ply не подтверждён (получено " + reached + ").");
+          state.best = null;
+          state.second = null;
+          state.creative = null;
+          state.candidates = [];
+          state.engineStatus = claimNotice + "Итоговый снимок Stockfish не подтверждён";
+          renderEngineViews();
+          return;
+        }
+        state.engineStatus = claimNotice + (isCheck ? "Шах · глубина " : "Готово · глубина ") +
+          state.finalResult.objectiveDepth + " · " + engineName();
+        renderEngineViews();
+      },
+      onError: fail
+    });
+  };
+  runDeepCandidatePass();
 }
 
 function showToast(message) {
@@ -593,11 +893,17 @@ function openEditor() {
     tray: null,
     source: null,
     fenDraft: null,
-    error: ""
+    error: "",
+    undo: [],
+    redo: [],
+    preview: true,
+    previewId: 0,
+    status: "Предпросмотр анализа включён."
   };
   state.modal = "editor";
   state.menuOpen = false;
   render();
+  scheduleEditorPreview();
 }
 
 function editorFen() {
@@ -605,10 +911,147 @@ function editorFen() {
   return positionFromEditor(state.editor.board, state.editor.turn, state.editor.rights, ep, state.editor.halfmove, state.editor.fullmove);
 }
 
+function syncEditorFenField() {
+  if (!state.editor) return;
+  const field = rootElement.querySelector("#editor-fen");
+  if (field && document.activeElement !== field) field.value = editorFen();
+}
+
+function scheduleEditorPreview(delay = 280) {
+  const editor = state.editor;
+  if (!editor || state.modal !== "editor") return;
+  clearTimeout(editorPreviewTimer);
+  const previewId = ++editor.previewId;
+  engine.stop();
+  if (!editor.preview) {
+    editor.status = "Предпросмотр анализа выключен.";
+    renderEngineViews();
+    return;
+  }
+
+  let fen;
+  let positionId;
+  try {
+    fen = validatePositionFen(editorFen()).fen();
+    validateCastling(fen);
+    positionId = prepareResultPosition(fen);
+  } catch (error) {
+    state.resultPositionId = null;
+    state.analysisController = null;
+    state.finalResult = null;
+    state.candidates = [];
+    state.best = null;
+    state.second = null;
+    state.creative = null;
+    state.objectiveBest = null;
+    state.objectiveSecond = null;
+    editor.error = error.message || "Сначала исправьте позицию.";
+    editor.status = "Анализ приостановлен: позиция некорректна.";
+    renderEngineViews();
+    return;
+  }
+  if (state.finalResult?.positionId === positionId) {
+    editor.error = "";
+    editor.status = "Предпросмотр · используется завершённый анализ этой позиции.";
+    renderEngineViews();
+    return;
+  }
+  const analysisId = ++state.analysisId;
+  state.analysisController = new AnalysisController({
+    analysisId,
+    fen,
+    config: { profile: state.engineProfile, depth: state.engineDepth, maxLoss: state.maxLoss, engine: engine.profile },
+    targetDepth: state.engineDepth
+  });
+  state.analysisController.setStatus("loading");
+  state.finalResult = null;
+  state.best = null;
+  state.second = null;
+  state.creative = null;
+  state.objectiveBest = null;
+  state.objectiveSecond = null;
+  state.candidates = [];
+  state.analysisProgressDepth = 0;
+  state.liveObjectiveDepth = 0;
+  const outcome = getPositionOutcome(new Chess(fen));
+  if (outcome && outcome.type !== "claimable-draw") {
+    editor.error = "";
+    editor.status = outcomeStatus(outcome) + " · анализ не требуется.";
+    renderEngineViews();
+    return;
+  }
+  editor.error = "";
+  editor.status = "Ожидаем стабильную позицию…";
+  renderEngineViews();
+  editorPreviewTimer = setTimeout(() => {
+    const activeEditor = state.editor;
+    const isCurrent = () => state.analysisId === analysisId && state.modal === "editor" && state.editor === activeEditor &&
+      activeEditor?.previewId === previewId && activeEditor.preview &&
+      (() => { try { return canonicalPositionId(editorFen()) === positionId; } catch { return false; } })();
+    if (!isCurrent()) return;
+    const onError = (message) => {
+      if (!isCurrent()) return;
+      state.analysisController?.fail(message || "Stockfish не смог проанализировать позицию.");
+      activeEditor.status = "Ошибка Stockfish";
+      state.engineStatus = "Ошибка движка";
+      renderEngineViews();
+      showToast(message || "Stockfish не смог проанализировать позицию.");
+    };
+    activeEditor.status = "Основной анализ · целевая глубина " + state.engineDepth;
+    const candidatePvs = Math.min(candidateCountForProfile(), legalMoveCount(fen) || 1);
+    engine.requestAnalysis({
+      fen,
+      multipv: candidatePvs,
+      depth: state.engineDepth,
+      onUpdate: (lines) => {
+        if (!isCurrent()) return;
+        // Capture stable complete snapshots for manual stop without painting
+        // provisional hints or animating the evaluation bar.
+        acceptCandidateSnapshot(lines, fen, candidatePvs);
+        const previousDepth = state.analysisProgressDepth;
+        const reportedDepth = Math.max(0, ...lines.map((line) => Number(line.depth) || 0));
+        state.analysisController?.reportObjectiveProgress(reportedDepth);
+        state.analysisProgressDepth = Math.max(state.analysisProgressDepth, state.analysisController?.objectiveCurrentDepth || 0);
+        state.best = null;
+        state.second = null;
+        state.creative = null;
+        state.objectiveBest = null;
+        state.objectiveSecond = null;
+        state.candidates = [];
+        if (state.analysisProgressDepth > previousDepth) {
+          activeEditor.status = "Предпросмотр Full · " + state.analysisProgressDepth + "/" + state.engineDepth + " ply";
+          state.engineStatus = activeEditor.status;
+          renderEngineViews();
+        }
+      },
+      onComplete: (lines) => {
+        if (!isCurrent()) return;
+        if (!acceptCandidateSnapshot(lines, fen, candidatePvs) || !publishFinalResult()) {
+          state.analysisController?.fail("Полный MultiPV на целевой глубине 40 ply не подтверждён.");
+          state.best = null;
+          state.second = null;
+          state.creative = null;
+          state.candidates = [];
+          activeEditor.status = "Итоговый снимок Stockfish не подтверждён";
+          renderEngineViews();
+          return;
+        }
+        activeEditor.status = state.finalResult.partial
+          ? "Частичный снимок Stockfish · " + state.finalResult.objectiveDepth + "/" + state.engineDepth + " ply"
+          : "Готово · объективная глубина " + state.finalResult.objectiveDepth + " ply";
+        renderEngineViews();
+      },
+      onError
+    });
+  }, delay);
+}
+
 function loadEditorFen(value) {
   state.editor.fenDraft = value;
   try {
     const game = validatePositionFen(value.trim());
+    validateCastling(game.fen());
+    rememberEditorChange(state.editor);
     const fields = game.fen().split(" ");
     const rights = fields[2] || "-";
     state.editor.board = cloneBoard(game.board());
@@ -622,7 +1065,9 @@ function loadEditorFen(value) {
     state.editor.fullmove = Number(fields[5] || 1);
     state.editor.fenDraft = game.fen();
     state.editor.error = "";
+    state.editor.status = "FEN загружен.";
     render();
+    scheduleEditorPreview();
   } catch (error) {
     state.editor.error = error.message || "Некорректная FEN-позиция.";
     render();
@@ -653,6 +1098,8 @@ function applyEditorPosition() {
     state.root = createNode(game.fen());
     state.current = state.root;
     state.modal = null;
+    clearTimeout(editorPreviewTimer);
+    editorPreviewTimer = null;
     state.editor = null;
     state.selectedSquare = null;
     renderThenAnalyze();
@@ -708,12 +1155,12 @@ function handleNormalSquare(square) {
     const piece = game.get(square);
     if (!piece || piece.color !== game.turn()) return;
     state.selectedSquare = square;
-    render();
+    renderBoardOnly();
     return;
   }
   if (state.selectedSquare === square) {
     state.selectedSquare = null;
-    render();
+    renderBoardOnly();
     return;
   }
   addMove(state.selectedSquare, square, null);
@@ -725,44 +1172,34 @@ function handleEditorSquare(square) {
   const editor = state.editor;
 
   if (editor.tray === "erase") {
-    editor.board[row][file] = null;
-    editor.ep = "";
-    editor.halfmove = 0;
-    editor.fullmove = 1;
-    editor.source = null;
-    editor.fenDraft = null;
-    editor.error = "";
-    render();
+    if (eraseEditorPiece(editor, square)) {
+      editor.status = "Позиция изменена.";
+      render();
+      scheduleEditorPreview();
+    }
     return;
   }
 
   if (editor.tray && editor.tray !== "move") {
-    editor.board[row][file] = { type: editor.tray.type, color: editor.tray.color };
-    editor.ep = "";
-    editor.halfmove = 0;
-    editor.fullmove = 1;
-    editor.fenDraft = null;
-    editor.error = "";
-    render();
+    if (placeEditorPiece(editor, square, editor.tray)) {
+      editor.status = "Позиция изменена.";
+      render();
+      scheduleEditorPreview();
+    }
     return;
   }
 
   if (editor.source) {
-    const fromFile = editor.source.charCodeAt(0) - 97;
-    const fromRow = 8 - Number(editor.source[1]);
     if (editor.source === square) {
       editor.source = null;
+      render();
     } else {
-      editor.board[row][file] = editor.board[fromRow][fromFile];
-      editor.board[fromRow][fromFile] = null;
-      editor.ep = "";
-      editor.halfmove = 0;
-      editor.fullmove = 1;
-      editor.fenDraft = null;
-      editor.source = null;
-      editor.error = "";
+      if (moveEditorPiece(editor, editor.source, square)) {
+        editor.status = "Позиция изменена.";
+        render();
+        scheduleEditorPreview();
+      }
     }
-    render();
     return;
   }
 
@@ -805,6 +1242,7 @@ function moveToEnd(node) {
 }
 
 function handleAction(action) {
+  if (action === "toggle-analysis") return toggleAnalysisPause();
   if (action === "open-editor") return openEditor();
   if (action === "close-modal") {
     const resumeAnalysis = state.modal === "editor" || state.modal === "settings";
@@ -828,6 +1266,7 @@ function handleAction(action) {
     return render();
   }
   if (action === "apply-settings") {
+    state.engineProfile = document.querySelector("#engine-profile")?.value || state.engineProfile;
     state.engineDepth = Number(document.querySelector("#depth-control")?.value || state.engineDepth);
     state.maxLoss = Number(document.querySelector("#loss-control")?.value || state.maxLoss);
     state.modal = null;
@@ -838,7 +1277,15 @@ function handleAction(action) {
     state.flipped = !state.flipped;
     return render();
   }
+  if (action === "editor-undo" || action === "editor-redo") {
+    if (restoreEditorHistory(state.editor, action === "editor-undo" ? "undo" : "redo")) {
+      render();
+      scheduleEditorPreview();
+    }
+    return;
+  }
   if (action === "editor-clear") {
+    rememberEditorChange(state.editor);
     state.editor.board = Array.from({ length: 8 }, () => Array(8).fill(null));
     state.editor.rights = { K: false, Q: false, k: false, q: false };
     state.editor.ep = "";
@@ -847,9 +1294,12 @@ function handleAction(action) {
     state.editor.source = null;
     state.editor.fenDraft = null;
     state.editor.error = "";
-    return render();
+    const result = render();
+    scheduleEditorPreview();
+    return result;
   }
   if (action === "editor-reset") {
+    rememberEditorChange(state.editor);
     state.editor.board = cloneBoard(new Chess(START_FEN).board());
     state.editor.turn = "w";
     state.editor.rights = { K: true, Q: true, k: true, q: true };
@@ -859,11 +1309,20 @@ function handleAction(action) {
     state.editor.source = null;
     state.editor.fenDraft = null;
     state.editor.error = "";
-    return render();
+    const result = render();
+    scheduleEditorPreview();
+    return result;
   }
   if (action === "analyze-position") return applyEditorPosition();
   if (action === "load-fen") {
     return loadEditorFen(document.querySelector("#editor-fen")?.value || "");
+  }
+  if (action === "copy-fen") {
+    const fen = editorFen();
+    if (!navigator.clipboard?.writeText) return showToast("Буфер обмена недоступен в этом браузере.");
+    navigator.clipboard.writeText(fen).then(() => showToast("FEN скопирован."))
+      .catch(() => showToast("Не удалось скопировать FEN."));
+    return;
   }
   if (action === "reset-board") {
     state.menuOpen = false;
@@ -894,6 +1353,8 @@ function attachHandlers() {
   });
 
   rootElement.querySelectorAll(".square").forEach((cell) => {
+    if (boundSquares.has(cell)) return;
+    boundSquares.add(cell);
     cell.addEventListener("click", () => {
       if (state.suppressNextClick) {
         state.suppressNextClick = false;
@@ -902,14 +1363,8 @@ function attachHandlers() {
       if (state.modal === "editor") handleEditorSquare(cell.dataset.square);
       else handleNormalSquare(cell.dataset.square);
     });
-    cell.addEventListener("dragstart", (event) => {
-      state.dragSource = cell.dataset.square;
-      event.dataTransfer?.setData("text/plain", state.dragSource);
-    });
-    cell.addEventListener("dragover", (event) => event.preventDefault());
-    cell.addEventListener("dragend", () => { state.dragSource = null; flushDeferredRender(); });
     cell.addEventListener("pointerdown", (event) => {
-      if (event.button !== 0 || !cell.querySelector(".piece")) return;
+      if (event.button !== 0 || !cell.querySelector(".piece") || !event.target.closest(".piece")) return;
       state.dragSource = cell.dataset.square;
       try { cell.setPointerCapture(event.pointerId); } catch { /* Pointer capture is optional. */ }
     });
@@ -926,11 +1381,11 @@ function attachHandlers() {
       }
     });
     cell.addEventListener("pointercancel", () => { state.dragSource = null; flushDeferredRender(); });
-    cell.addEventListener("drop", (event) => {
-      event.preventDefault();
-      const from = state.dragSource || event.dataTransfer?.getData("text/plain");
-      if (!from) return;
-      finishSquareDrag(from, cell.dataset.square);
+    cell.addEventListener("lostpointercapture", () => {
+      if (state.dragSource === cell.dataset.square) {
+        state.dragSource = null;
+        flushDeferredRender();
+      }
     });
   });
 
@@ -961,16 +1416,29 @@ function attachHandlers() {
 
   rootElement.querySelectorAll("[data-turn]").forEach((button) => {
     button.addEventListener("click", () => {
-      state.editor.turn = button.dataset.turn;
-      state.editor.fenDraft = null;
+      if (!setEditorTurn(state.editor, button.dataset.turn)) return;
+      state.editor.status = "Очередь хода изменена.";
+      syncEditorFenField();
       render();
+      scheduleEditorPreview();
     });
   });
 
   rootElement.querySelectorAll("[data-right]").forEach((input) => {
     input.addEventListener("change", () => {
+      rememberEditorChange(state.editor);
       state.editor.rights[input.dataset.right] = input.checked;
       state.editor.fenDraft = null;
+      state.editor.status = "Права рокировки изменены.";
+      syncEditorFenField();
+      scheduleEditorPreview();
+    });
+  });
+
+  rootElement.querySelectorAll("[data-arrow]").forEach((input) => {
+    input.addEventListener("change", () => {
+      state.arrowVisibility[input.dataset.arrow] = input.checked;
+      renderEngineViews();
     });
   });
 
@@ -984,20 +1452,31 @@ function attachHandlers() {
   });
 
   const epInput = rootElement.querySelector("#editor-ep");
+  epInput?.addEventListener("focus", () => {
+    if (!state.editor.epInputSnapshotTaken) {
+      rememberEditorChange(state.editor);
+      state.editor.epInputSnapshotTaken = true;
+    }
+  });
   epInput?.addEventListener("input", () => {
     state.editor.ep = epInput.value.trim();
     state.editor.fenDraft = null;
+    syncEditorFenField();
+    scheduleEditorPreview();
   });
+  epInput?.addEventListener("change", () => { state.editor.epInputSnapshotTaken = false; });
+  epInput?.addEventListener("blur", () => { state.editor.epInputSnapshotTaken = false; });
   const fenInput = rootElement.querySelector("#editor-fen");
   fenInput?.addEventListener("input", () => {
     state.editor.fenDraft = fenInput.value;
   });
-
-  const depth = rootElement.querySelector("#depth-control");
-  depth?.addEventListener("input", () => {
-    rootElement.querySelector("#depth-value").value = depth.value;
-    rootElement.querySelector("#depth-value").textContent = depth.value;
+  const previewInput = rootElement.querySelector("#editor-preview-toggle");
+  previewInput?.addEventListener("change", () => {
+    state.editor.preview = previewInput.checked;
+    state.editor.status = previewInput.checked ? "Предпросмотр анализа включён." : "Предпросмотр анализа выключен.";
+    scheduleEditorPreview(0);
   });
+
   const loss = rootElement.querySelector("#loss-control");
   loss?.addEventListener("input", () => {
     const formatted = (Number(loss.value) / 100).toFixed(2);
@@ -1046,6 +1525,22 @@ function installKeyboardNavigation() {
     if (event.key === "ArrowRight") navigateTo(state.current.children[0] || state.current);
   });
 }
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    clearTimeout(editorPreviewTimer);
+    engine.stop();
+    state.analysisId += 1;
+    return;
+  }
+  if (state.analysisPaused) return;
+  if (state.finalResult?.positionId === (() => { try { return canonicalPositionId(currentFen()); } catch { return null; } })()) {
+    renderEngineViews();
+    return;
+  }
+  if (state.modal === "editor") scheduleEditorPreview(0);
+  else analyzeCurrent();
+});
 
 state.root = createNode(START_FEN);
 state.current = state.root;
