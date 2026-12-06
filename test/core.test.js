@@ -7,6 +7,7 @@ import {
   evaluationSafetyLimit,
   evaluationLoss,
   formatEvaluation,
+  formatEvaluationDelta,
   groupMoveHistory,
   getPositionOutcome,
   isCompleteMultiPvSnapshot,
@@ -65,13 +66,60 @@ test("orients the white evaluation region toward white's side after flipping the
   assert.equal(evaluationBarAnchor(true), "top");
 });
 
-test("mate-distance loss prefers faster wins and slower losses", () => {
-  assert.equal(evaluationLoss({ mate: 3 }, { mate: 2 }), 0);
-  assert.equal(evaluationLoss({ mate: 3 }, { mate: 5 }), 200);
-  assert.equal(evaluationLoss({ mate: -3 }, { mate: -5 }), 0);
-  assert.equal(evaluationLoss({ mate: -3 }, { mate: -2 }), 100);
-  assert.equal(evaluationLoss({ mate: 3 }, { cp: 250, mate: null }), Infinity);
-  assert.equal(evaluationLoss({ mate: -3 }, { cp: -250, mate: null }), 0);
+test("mate evaluations never become centipawn loss and display the actual mate transition", () => {
+  const mateThree = { mate: 3, cp: null };
+  const mateFive = { mate: 5, cp: null };
+  assert.equal(evaluationLoss(mateThree, mateFive), null);
+  assert.equal(isCandidateSafe(mateThree, mateFive), true, "both Stockfish lines retain a forced win");
+  assert.equal(formatEvaluationDelta(mateThree, mateFive), "M3 → M5");
+  assert.equal(isCandidateSafe({ mate: -3, cp: null }, { mate: -5, cp: null }), true);
+  assert.equal(isCandidateSafe({ mate: -3, cp: null }, { mate: -2, cp: null }), false);
+  assert.equal(isCandidateSafe(mateThree, { mate: -1, cp: null }), false, "a forced win cannot be exchanged for a forced loss");
+  assert.equal(formatEvaluationDelta({ mate: 3, cp: null }, { mate: 5, cp: null }, "b"), "−M3 → −M5");
+});
+
+test("mate versus centipawn candidates require comparable WDL unless mate fields establish the outcome", () => {
+  const bestMate = { mate: 3, cp: null };
+  const cpWithoutWdl = { cp: 120, mate: null };
+  assert.equal(isCandidateSafe(bestMate, cpWithoutWdl), false);
+
+  const bestMateWithWdl = { ...bestMate, wdl: [600, 300, 100] };
+  const closeCpWithWdl = { ...cpWithoutWdl, wdl: [580, 320, 100] };
+  const poorCpWithWdl = { ...cpWithoutWdl, wdl: [350, 350, 300] };
+  assert.equal(isCandidateSafe(bestMateWithWdl, closeCpWithWdl), true);
+  assert.equal(isCandidateSafe(bestMateWithWdl, poorCpWithWdl), false);
+
+  const bestCp = { cp: 40, mate: null };
+  const winningMate = { mate: 3, cp: null };
+  assert.equal(isCandidateSafe(bestCp, winningMate), false, "mixed mate/cp scores need WDL data");
+  assert.equal(isCandidateSafe(
+    { ...bestCp, wdl: [500, 300, 200] },
+    { ...winningMate, wdl: [500, 300, 200] }
+  ), true, "comparable WDL confirms safety without inventing a cp delta");
+  assert.equal(formatEvaluationDelta(bestCp, winningMate), "+0.40 → M3");
+  assert.equal(formatEvaluationDelta({ cp: 50, mate: null }, { cp: 50, mate: null }), "0.00");
+});
+
+test("WDL distinguishes safe and unsafe alternatives when both lines report mate", () => {
+  const best = { mate: 3, cp: null, wdl: [700, 200, 100] };
+  const close = { mate: 5, cp: null, wdl: [680, 200, 120] };
+  const differentOutcome = { mate: 5, cp: null, wdl: [500, 300, 200] };
+  assert.equal(isCandidateSafe(best, close), true);
+  assert.equal(isCandidateSafe(best, differentOutcome), false);
+});
+
+test("missing WDL permits mate-to-mate decisions, but blocks mixed mate/cp recommendations", () => {
+  assert.equal(isCandidateSafe({ mate: 3, cp: null }, { mate: 5, cp: null }), true);
+  assert.equal(isCandidateSafe({ mate: 3, cp: null }, { cp: 80, mate: null }), false);
+  assert.equal(isCandidateSafe({ cp: 80, mate: null }, { mate: 3, cp: null }), false);
+  assert.equal(isCandidateSafe({ cp: 80, mate: null }, { cp: 30, mate: null }), true);
+});
+
+test("a forced loss cannot pass mixed-score safety using deceptively close WDL", () => {
+  assert.equal(isCandidateSafe(
+    { cp: 0, mate: null, wdl: [500, 300, 200] },
+    { cp: null, mate: -1, wdl: [480, 300, 220] }
+  ), false);
 });
 
 test("configured centipawn loss limit is honored in near-equal positions", () => {
@@ -81,6 +129,7 @@ test("configured centipawn loss limit is honored in near-equal positions", () =>
   assert.equal(evaluationSafetyLimit(best, 60), 50);
   assert.equal(isCandidateSafe(best, creative, 50), true);
   assert.equal(isCandidateSafe(best, { cp: 30, mate: null }, 60), true, "exactly 50 cp remains inside the hard cap");
+  assert.equal(formatEvaluationDelta(best, { cp: 30, mate: null }), "−0.50");
   assert.equal(isCandidateSafe(best, { cp: 29, mate: null }, 60), false, "a configured limit cannot exceed the hard 50 cp cap");
   assert.equal(isCandidateSafe(best, { cp: 29, mate: null }, 50), false);
   assert.equal(evaluationSafetyLimit({ cp: 150, mate: null }, 50), 50);
@@ -207,6 +256,22 @@ test("chooses the highest ranked safe quiet Stockfish alternative from #3 onward
   assert.equal(selected.loss, 22);
   assert.equal(selected.cp, lines[2].cp);
   assert.equal(selected.pv, lines[2].pv);
+});
+
+test("mate-ranked alternatives keep mate data and never receive a fabricated cp loss", () => {
+  const lines = completedLines(40).map((line, index) => ({
+    ...line,
+    cp: null,
+    mate: [3, 4, 5, -1][index],
+    wdl: null
+  }));
+  const selected = selectStockfishAlternative(lines, {
+    expectedPvs: 4, positionId: canonicalPositionId(startFen), fen: startFen
+  });
+  assert.equal(selected.uci, "g1f3");
+  assert.equal(selected.mate, 5);
+  assert.equal(selected.loss, null);
+  assert.equal(formatEvaluationDelta(lines[0], selected), "M3 → M5");
 });
 
 test("rejects unsafe lower ranked candidates regardless of tactical or sacrifice motifs", () => {

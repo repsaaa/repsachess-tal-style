@@ -123,22 +123,19 @@ export function isCompleteMultiPvSnapshot(lines, expectedPvs, positionId = null,
 
 export function evaluationLoss(best, candidate) {
   if (!best || !candidate) return Infinity;
-  if (best.mate !== undefined && best.mate !== null) {
-    if (best.mate > 0) {
-      if (candidate.mate === undefined || candidate.mate === null || candidate.mate <= 0) return Infinity;
-      return Math.max(0, (candidate.mate - best.mate) * 100);
-    }
-    if (best.mate < 0 && candidate.mate !== undefined && candidate.mate !== null && candidate.mate < 0) {
-      return Math.max(0, (Math.abs(best.mate) - Math.abs(candidate.mate)) * 100);
-    }
-    return 0;
-  }
-  if (candidate.mate !== undefined && candidate.mate !== null) {
-    if (candidate.mate > 0) return 0;
-    return Infinity;
-  }
+  if (best.mate != null || candidate.mate != null) return null;
   if (!Number.isFinite(Number(best.cp)) || !Number.isFinite(Number(candidate.cp))) return Infinity;
   return Math.max(0, Number(best.cp) - Number(candidate.cp));
+}
+
+export function formatEvaluationDelta(best, candidate, sideToMove = "w") {
+  if (!best || !candidate) return "—";
+  if (best.mate != null || candidate.mate != null) {
+    return formatEvaluation(best, sideToMove) + " → " + formatEvaluation(candidate, sideToMove);
+  }
+  const loss = evaluationLoss(best, candidate);
+  if (!Number.isFinite(loss)) return "—";
+  return loss === 0 ? "0.00" : "−" + (loss / 100).toFixed(2);
 }
 
 export function evaluationSafetyLimit(best, maxLoss = 50) {
@@ -164,9 +161,26 @@ export function wdlExpectedScoreLoss(best, candidate) {
 
 export function isCandidateSafe(best, candidate, maxLoss = 50) {
   if (best?.bound || candidate?.bound) return false;
-  if (evaluationLoss(best, candidate) > evaluationSafetyLimit(best, maxLoss)) return false;
+  const bestIsMate = best?.mate != null;
+  const candidateIsMate = candidate?.mate != null;
   const wdlLoss = wdlExpectedScoreLoss(best, candidate);
-  return wdlLoss === null || wdlLoss <= MAX_WDL_EXPECTED_SCORE_LOSS + 1e-9;
+  const wdlSafe = wdlLoss !== null && wdlLoss <= MAX_WDL_EXPECTED_SCORE_LOSS + 1e-9;
+
+  if (!bestIsMate && !candidateIsMate) {
+    if (evaluationLoss(best, candidate) > evaluationSafetyLimit(best, maxLoss)) return false;
+    return wdlLoss === null || wdlSafe;
+  }
+
+  // A mate score has no centipawn equivalent. Use the actual forced outcome
+  // when both lines report mate; for mixed mate/cp scores require comparable
+  // WDL from both lines or refuse to recommend the alternative.
+  if (bestIsMate && candidateIsMate) {
+    if (best.mate > 0 && candidate.mate < 0) return false;
+    if (best.mate < 0 && candidate.mate < 0 && Math.abs(candidate.mate) < Math.abs(best.mate)) return false;
+    return wdlLoss === null || wdlSafe;
+  }
+  if (candidateIsMate && candidate.mate < 0) return false;
+  return wdlLoss !== null && wdlSafe;
 }
 
 /**

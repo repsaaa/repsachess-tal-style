@@ -3,7 +3,7 @@ import {
   START_FEN,
   canonicalPositionId,
   evaluationBarAnchor,
-  evaluationLoss,
+  formatEvaluationDelta,
   formatEvaluation,
   groupMoveHistory,
   getPositionOutcome,
@@ -431,12 +431,13 @@ function creativeRecommendationMarkup() {
     return '<div class="creative-empty"><span class="legend-dot violet-dot"></span><span>' + message + "</span></div>";
   }
   const move = moveSan(analysisFen(), candidate.uci);
-  const lostCp = Number.isFinite(candidate.loss) ? candidate.loss : evaluationLoss(state.finalResult.best, candidate);
+  const sideToMove = new Chess(analysisFen()).turn();
+  const lossDisplay = formatEvaluationDelta(state.finalResult.best, candidate, sideToMove);
   return '<div class="recommendation-item creative-item"><span class="recommendation-label"><span class="legend-dot violet-dot"></span>' +
     "Творческий слот · Stockfish №" + candidate.multipv + "</span>" +
     '<strong class="recommendation-move">' + escapeHtml(move) + "</strong>" +
-    '<span class="recommendation-eval">' + escapeHtml(formatEvaluation(candidate, new Chess(analysisFen()).turn())) +
-    " · Stockfish №" + candidate.multipv + " · −" + (Number.isFinite(lostCp) ? (lostCp / 100).toFixed(2) : "—") +
+    '<span class="recommendation-eval">' + escapeHtml(formatEvaluation(candidate, sideToMove)) +
+    " · Stockfish №" + candidate.multipv + " · " + escapeHtml(lossDisplay) +
     " · глубина " + candidate.depth + " ply</span></div>";
 }
 
