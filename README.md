@@ -15,11 +15,11 @@ npm run dev
 
 Сборки:
 
-- Android APK: `npm run package:android` → `dist/repsachess-android-v0.1.2.apk` (debug-подпись; при установке APK вне Google Play Android может показать предупреждение о неизвестном источнике).
+- Android APK: `npm run package:android` → `dist/repsachess-android-v0.1.3.apk`. При наличии локального файла `tools/signing/release-signing.local.json` собирается подписанная, недебажная release-версия; без него — debug APK для разработки. Подпись не гарантирует, что Chrome или Play Protect перестанут предупреждать о загрузке APK с сайта.
 - Windows: portable EXE временно снят с распространения после обнаружения `Trojan:Win32/Wacatac.B!ml` в сборке v0.1.1. Не скачивайте и не восстанавливайте старый v0.1.1 EXE; пока используйте веб-версию в Edge/Chrome.
 - Linux AppImage: GitHub Actions собирает `repsachess-linux.AppImage` для релиза на Linux x64. Локально `npm run package:linux` запускается на Linux x64; сборка требует возможности создавать symlink.
 
-APK проходит локальное сканирование Microsoft Defender и проверку подписи, однако запуск на физическом Android-устройстве здесь не проверен. Windows EXE отключён до проверки новой упаковки.
+APK проходит локальное сканирование Microsoft Defender и проверку подписи, однако запуск на физическом Android-устройстве здесь не проверен. Для установки без sideload используйте PWA в Chrome. Windows EXE отключён до проверки новой упаковки.
 
 ## Возможности
 

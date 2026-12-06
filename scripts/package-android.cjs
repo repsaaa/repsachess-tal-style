@@ -5,6 +5,7 @@ const { spawnSync } = require("node:child_process");
 const root = path.join(__dirname, "..");
 const sdkRoot = path.join(root, "tools", "android-sdk");
 const jdkRoot = path.join(root, "tools", "jdk17");
+const signingConfigPath = path.join(root, "tools", "signing", "release-signing.local.json");
 const jdkFolder = fs.existsSync(jdkRoot)
   ? fs.readdirSync(jdkRoot, { withFileTypes: true })
       .filter((entry) => entry.isDirectory())
@@ -19,13 +20,27 @@ const environment = {
   GRADLE_USER_HOME: path.join(root, ".gradle-local"),
   ...(jdkFolder ? { JAVA_HOME: jdkFolder } : {})
 };
+let buildVariant = "debug";
+if (fs.existsSync(signingConfigPath)) {
+  const signing = JSON.parse(fs.readFileSync(signingConfigPath, "utf8"));
+  const required = ["storeFile", "storePassword", "keyAlias", "keyPassword"];
+  const missing = required.filter((key) => !signing[key]);
+  if (missing.length) {
+    throw new Error("Local Android release signing config is incomplete: " + missing.join(", "));
+  }
+  environment.REPSACHESS_KEYSTORE_FILE = path.resolve(root, signing.storeFile);
+  environment.REPSACHESS_KEYSTORE_PASSWORD = signing.storePassword;
+  environment.REPSACHESS_KEY_ALIAS = signing.keyAlias;
+  environment.REPSACHESS_KEY_PASSWORD = signing.keyPassword;
+  buildVariant = "release";
+}
 const gradleWrapper = path.join(root, "android", "gradlew.bat");
 
 if (!fs.existsSync(gradleWrapper)) {
   throw new Error("Android Gradle wrapper is missing. Run the documented wrapper setup first.");
 }
 
-const build = spawnSync(gradleWrapper, ["assembleDebug"], {
+const build = spawnSync(gradleWrapper, ["--no-daemon", "assemble" + buildVariant[0].toUpperCase() + buildVariant.slice(1)], {
   cwd: path.join(root, "android"),
   env: environment,
   stdio: "inherit",
@@ -35,7 +50,7 @@ const build = spawnSync(gradleWrapper, ["assembleDebug"], {
 if (build.error) throw build.error;
 if (build.status !== 0) process.exit(build.status || 1);
 
-const copy = spawnSync(process.execPath, [path.join(__dirname, "copy-android-apk.cjs")], {
+const copy = spawnSync(process.execPath, [path.join(__dirname, "copy-android-apk.cjs"), buildVariant], {
   cwd: root,
   stdio: "inherit"
 });
