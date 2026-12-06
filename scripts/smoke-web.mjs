@@ -22,14 +22,15 @@ try {
   assert.ok(scriptPath, "built JavaScript entry is linked");
   assert.ok(stylesheetPath, "built stylesheet is linked");
 
-  const [script, stylesheet, manifest, serviceWorker, wasm] = await Promise.all([
+  const [script, stylesheet, manifest, serviceWorker, wasm, fullEngine] = await Promise.all([
     fetch(baseUrl + scriptPath),
     fetch(baseUrl + stylesheetPath),
     fetch(baseUrl + "/manifest.webmanifest"),
     fetch(baseUrl + "/sw.js"),
-    fetch(baseUrl + "/engine/stockfish-19-lite-single.wasm")
+    fetch(baseUrl + "/engine/stockfish-19-lite-single.wasm"),
+    fetch(baseUrl + "/engine/full/stockfish-19-single.wasm", { method: "HEAD" })
   ]);
-  for (const response of [script, stylesheet, manifest, serviceWorker, wasm]) {
+  for (const response of [script, stylesheet, manifest, serviceWorker, wasm, fullEngine]) {
     assert.equal(response.status, 200, "production asset is served: " + response.url);
   }
 

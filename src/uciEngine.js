@@ -1,63 +1,115 @@
+import { Chess } from "chess.js";
+
 export function parseInfoLine(line) {
   if (!line.startsWith("info ")) return null;
   const depth = Number(line.match(/\bdepth\s+(\d+)/)?.[1] || 0);
+  const seldepth = Number(line.match(/\bseldepth\s+(\d+)/)?.[1] || 0);
   const multipv = Number(line.match(/\bmultipv\s+(\d+)/)?.[1] || 1);
   const scoreMatch = line.match(/\bscore\s+(cp|mate)\s+(-?\d+)/);
   const pv = line.match(/\bpv\s+(.+)$/)?.[1]?.trim();
   if (!scoreMatch || !pv) return null;
   const wdlMatch = line.match(/\bwdl\s+(\d+)\s+(\d+)\s+(\d+)/);
+  const bound = /\blowerbound\b/.test(line) ? "lowerbound" : /\bupperbound\b/.test(line) ? "upperbound" : null;
   return {
     depth,
+    seldepth,
     multipv,
     cp: scoreMatch[1] === "cp" ? Number(scoreMatch[2]) : null,
     mate: scoreMatch[1] === "mate" ? Number(scoreMatch[2]) : null,
     pv,
+    bound,
     wdl: wdlMatch ? wdlMatch.slice(1).map(Number) : null,
     uci: pv.split(/\s+/)[0]
   };
 }
 
+function resourceSettings() {
+  const memoryGb = Number(globalThis.navigator?.deviceMemory);
+  const hashMb = Math.max(64, Math.min(256, Math.round((Number.isFinite(memoryGb) && memoryGb > 0 ? memoryGb : 4) * 32)));
+  const cores = Math.max(1, Number(globalThis.navigator?.hardwareConcurrency) || 2);
+  const threads = globalThis.crossOriginIsolated ? Math.max(1, Math.min(4, Math.floor(cores / 2))) : 1;
+  return { hashMb, threads };
+}
+
 export class UciEngine {
-  constructor(scriptUrl) {
+  constructor(scriptUrl, fallbackScriptUrl = null) {
     this.scriptUrl = scriptUrl;
+    this.fallbackScriptUrl = fallbackScriptUrl;
+    this.profile = /lite/i.test(scriptUrl) ? "lite" : "full";
     this.worker = null;
     this.ready = false;
     this.active = null;
     this.pending = null;
     this.failure = null;
+    this.watchdogTimer = null;
+    this.options = new Map();
   }
 
   start() {
     if (this.worker) return;
-    this.worker = new Worker(this.scriptUrl);
-    this.worker.onmessage = (event) => this.handleLine(String(event.data || "").trim());
-    this.worker.onerror = (event) => {
-      this.failure = event.message || "Не удалось запустить Stockfish.";
-      this.active?.onError?.(this.failure);
-      this.pending?.onError?.(this.failure);
-      this.active = null;
-      this.pending = null;
-    };
-    this.worker.postMessage("uci");
+    try {
+      this.worker = new Worker(this.scriptUrl);
+      this.worker.onmessage = (event) => this.handleLine(String(event.data || "").trim());
+      this.worker.onerror = (event) => this.handleWorkerError(event.message || "Не удалось запустить Stockfish.");
+      this.worker.postMessage("uci");
+    } catch (error) {
+      this.handleWorkerError(error?.message || "Не удалось запустить Stockfish.");
+    }
   }
 
-  requestAnalysis({ fen, multipv, depth, rootMove, onUpdate, onComplete, onError }) {
+  requestAnalysis({ fen, multipv = 1, depth, rootMove, rootMoves, onUpdate, onComplete, onError }) {
+    const legalMoves = new Chess(fen).moves().length;
+    const count = Math.max(1, Math.min(Math.floor(Number(multipv) || 1), legalMoves || 1));
+    const moves = [...new Set([...(rootMoves || []), ...(rootMove ? [rootMove] : [])])]
+      .filter((move) => /^[a-h][1-8][a-h][1-8][qrbn]?$/i.test(move));
+    const job = {
+      fen,
+      multipv: Math.min(count, moves.length || count),
+      expectedPvs: Math.min(count, moves.length || count),
+      depth: Math.max(1, Math.floor(Number(depth) || 1)),
+      rootMoves: moves,
+      onUpdate,
+      onComplete,
+      onError,
+      depthSnapshots: new Map()
+    };
     this.start();
-    const job = { fen, multipv, depth, rootMove, onUpdate, onComplete, onError, lines: new Map() };
     if (this.active) this.active.cancelled = true;
     this.pending = job;
     if (this.active) {
-      this.worker.postMessage("stop");
+      this.worker?.postMessage("stop");
     } else if (this.ready) {
       this.startPending();
     }
   }
 
+  readOption(line) {
+    const match = line.match(/^option name (.+?) type (\w+)(.*)$/);
+    if (!match) return;
+    const [, name, type, rest] = match;
+    const max = Number(rest.match(/\bmax\s+(\d+)/)?.[1]);
+    this.options.set(name, { type, max: Number.isFinite(max) ? max : null });
+  }
+
+  setOption(name, value) {
+    if (this.options.has(name)) this.worker?.postMessage("setoption name " + name + " value " + value);
+  }
+
   handleLine(line) {
+    if (this.active) this.resetWatchdog(this.active);
+    if (line.startsWith("option name ")) {
+      this.readOption(line);
+      return;
+    }
     if (line === "uciok") {
-      this.worker.postMessage("setoption name Threads value 1");
-      this.worker.postMessage("setoption name Hash value 64");
-      this.worker.postMessage("setoption name UCI_ShowWDL value true");
+      const { hashMb, threads } = resourceSettings();
+      const maxHash = this.options.get("Hash")?.max;
+      this.setOption("Hash", maxHash ? Math.min(hashMb, maxHash) : hashMb);
+      const maxThreads = this.options.get("Threads")?.max;
+      this.setOption("Threads", maxThreads ? Math.min(threads, maxThreads) : 1);
+      this.setOption("UCI_ShowWDL", "true");
+      this.setOption("UCI_LimitStrength", "false");
+      this.setOption("Skill Level", 20);
       this.worker.postMessage("isready");
       return;
     }
@@ -69,18 +121,27 @@ export class UciEngine {
     if (line.startsWith("info ")) {
       const parsed = parseInfoLine(line);
       if (!parsed || !this.active || this.active.cancelled) return;
-      const previous = this.active.lines.get(parsed.multipv);
-      if (!previous || parsed.depth >= previous.depth) {
-        this.active.lines.set(parsed.multipv, parsed);
-        this.active.onUpdate?.([...this.active.lines.values()].sort((a, b) => a.multipv - b.multipv));
+      let snapshot = this.active.depthSnapshots.get(parsed.depth);
+      if (!snapshot) {
+        snapshot = new Map();
+        this.active.depthSnapshots.set(parsed.depth, snapshot);
       }
+      const previous = snapshot.get(parsed.multipv);
+      if (previous?.bound === null && parsed.bound !== null) return;
+      snapshot.set(parsed.multipv, parsed);
+      const lines = [...snapshot.entries()].sort((a, b) => a[0] - b[0]).map(([, item]) => item);
+      this.active.onUpdate?.(lines);
       return;
     }
     if (line.startsWith("bestmove ")) {
+      this.clearWatchdog();
       const completed = this.active;
       this.active = null;
       if (completed && !completed.cancelled) {
-        const lines = [...completed.lines.values()].sort((a, b) => a.multipv - b.multipv);
+        const snapshots = [...completed.depthSnapshots.entries()].sort((a, b) => a[0] - b[0]);
+        const fullSnapshot = snapshots.filter(([, values]) => values.size >= completed.expectedPvs).at(-1);
+        const chosen = fullSnapshot || snapshots.at(-1);
+        const lines = chosen ? [...chosen[1].values()].sort((a, b) => a.multipv - b.multipv) : [];
         if (lines.length) completed.onComplete?.(lines);
         else completed.onError?.("Stockfish не вернул варианты для этой позиции.");
       }
@@ -92,11 +153,45 @@ export class UciEngine {
     if (!this.ready || this.active || !this.pending) return;
     this.active = this.pending;
     this.pending = null;
-    this.active.lines.clear();
+    this.active.depthSnapshots.clear();
     this.worker.postMessage("setoption name MultiPV value " + this.active.multipv);
     this.worker.postMessage("position fen " + this.active.fen);
-    this.worker.postMessage("go depth " + this.active.depth +
-      (this.active.rootMove ? " searchmoves " + this.active.rootMove : ""));
+    const moves = this.active.rootMoves.length ? " searchmoves " + this.active.rootMoves.join(" ") : "";
+    this.worker.postMessage("go depth " + this.active.depth + moves);
+    this.resetWatchdog(this.active);
+  }
+
+  resetWatchdog(job) {
+    this.clearWatchdog();
+    this.watchdogTimer = setTimeout(() => {
+      if (this.active !== job) return;
+      this.handleWorkerError("Stockfish слишком долго не отвечает.");
+    }, 90000);
+  }
+
+  clearWatchdog() {
+    clearTimeout(this.watchdogTimer);
+    this.watchdogTimer = null;
+  }
+
+  handleWorkerError(message) {
+    this.clearWatchdog();
+    const retry = this.pending || (this.active && !this.active.cancelled ? this.active : null);
+    this.worker?.terminate();
+    this.worker = null;
+    this.active = null;
+    this.ready = false;
+    this.options.clear();
+    if (this.fallbackScriptUrl && this.scriptUrl !== this.fallbackScriptUrl) {
+      this.scriptUrl = this.fallbackScriptUrl;
+      this.profile = "lite";
+      this.pending = retry;
+      this.start();
+      return;
+    }
+    this.pending = null;
+    this.failure = message;
+    retry?.onError?.(message);
   }
 
   stop() {
@@ -108,10 +203,12 @@ export class UciEngine {
   }
 
   terminate() {
+    this.clearWatchdog();
     this.worker?.terminate();
     this.worker = null;
     this.active = null;
     this.pending = null;
     this.ready = false;
+    this.options.clear();
   }
 }

@@ -14,7 +14,7 @@ import {
   readPrincipalVariation,
   validatePositionFen
 } from "../src/core.js";
-import { parseInfoLine } from "../src/uciEngine.js";
+import { parseInfoLine, UciEngine } from "../src/uciEngine.js";
 
 test("parses UCI MultiPV score, depth, WDL and principal variation", () => {
   const parsed = parseInfoLine("info depth 14 seldepth 18 multipv 3 score cp 42 nodes 8800 wdl 390 480 130 pv e2e4 c7c5 g1f3");
@@ -24,6 +24,9 @@ test("parses UCI MultiPV score, depth, WDL and principal variation", () => {
   assert.equal(parsed.mate, null);
   assert.deepEqual(parsed.wdl, [390, 480, 130]);
   assert.equal(parsed.uci, "e2e4");
+  const bound = parseInfoLine("info depth 15 seldepth 21 multipv 2 score cp -33 upperbound pv d2d4 d7d5");
+  assert.equal(bound.seldepth, 21);
+  assert.equal(bound.bound, "upperbound");
 });
 
 test("formats centipawn and mate evaluations from the side-to-move perspective", () => {
@@ -62,6 +65,91 @@ test("WDL reduces the safety allowance when both lines have probabilities", () =
   assert.equal(isCandidateSafe(best, withinGuard, 50), true);
   assert.equal(isCandidateSafe(best, outsideGuard, 50), false);
   assert.equal(isCandidateSafe(best, { cp: 50, mate: null }, 50), true);
+});
+
+test("rejects bound-only evaluations for creative recommendations", () => {
+  const fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+  const best = { fen, uci: "e2e4", cp: 30, mate: null, pv: "e2e4 d7d5" };
+  const boundCandidate = { fen, uci: "b1c3", cp: 20, mate: null, bound: "upperbound", pv: "b1c3 d7d5 g1f3" };
+  assert.equal(isCandidateSafe(best, boundCandidate), false);
+});
+
+test("finishes MultiPV from one common completed depth instead of mixing partial depths", () => {
+  const originalWorker = globalThis.Worker;
+  class FakeWorker {
+    commands = [];
+    postMessage(command) { this.commands.push(command); }
+    terminate() {}
+  }
+  globalThis.Worker = FakeWorker;
+  const fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+  let completed;
+  const engine = new UciEngine("stockfish-lite.js");
+  try {
+    engine.requestAnalysis({ fen, multipv: 2, depth: 20, onComplete: (lines) => { completed = lines; } });
+    engine.handleLine("option name Hash type spin default 16 min 1 max 1024");
+    engine.handleLine("uciok");
+    engine.handleLine("readyok");
+    engine.handleLine("info depth 14 multipv 1 score cp 20 pv e2e4 e7e5");
+    engine.handleLine("info depth 14 multipv 2 score cp 15 pv d2d4 d7d5");
+    engine.handleLine("info depth 15 multipv 1 score cp 24 pv e2e4 e7e5");
+    engine.handleLine("bestmove e2e4");
+    assert.deepEqual(completed.map((line) => [line.depth, line.multipv]), [[14, 1], [14, 2]]);
+  } finally {
+    engine.terminate();
+    globalThis.Worker = originalWorker;
+  }
+});
+
+test("uses the complete available PV and does not call the supplied Rb1 exchange a sacrifice", () => {
+  const fen = "r1bq1rk1/ppp2ppp/2np1n2/2b1p3/2B1P3/2NP1N2/PPP2PPP/R1BQ1RK1 w - - 0 7";
+  const game = new Chess(fen);
+  const pv = [game.move({ from: "a1", to: "b1" }).lan];
+  for (let ply = 0; ply < 30 && !game.isGameOver(); ply += 1) {
+    const legal = game.moves({ verbose: true });
+    const move = legal[(ply * 7 + 3) % legal.length];
+    pv.push(game.move({ from: move.from, to: move.to, promotion: move.promotion }).lan);
+  }
+  const details = inspectLine(fen, pv.join(" "));
+  assert.ok(details.parsedPlies > 8);
+  assert.equal(details.firstMove.san, "Rb1");
+  assert.equal(details.offeredSacrifice, null);
+  assert.equal(details.rootChecks, 0);
+  assert.equal(chooseCreativeCandidate([
+    { fen, multipv: 1, uci: "d1e2", cp: 28, mate: null, pv: "d1e2 c8f5" },
+    { fen, multipv: 2, uci: "a1b1", cp: 20, mate: null, pv: pv.join(" ") }
+  ]), null);
+});
+
+test("does not classify a queen trade followed by recapture as a sacrifice", () => {
+  const fen = "7k/8/4q3/8/2Q5/8/8/K2R4 w - - 0 1";
+  const candidate = {
+    fen,
+    multipv: 2,
+    uci: "c4d5",
+    cp: 10,
+    mate: null,
+    pv: "c4d5 e6d5 d1d5"
+  };
+  const details = inspectLine(fen, candidate.pv);
+  assert.equal(details.acceptedSacrifice, true);
+  assert.equal(details.materialLoss, 0);
+  assert.equal(details.sacrificeRecovered, true);
+  assert.equal(chooseCreativeCandidate([
+    { fen, multipv: 1, uci: "d1d8", cp: 10, mate: null, pv: "d1d8 e6d8" },
+    candidate
+  ]), null);
+});
+
+test("does not award creativity for an opponent promotion", () => {
+  const fen = "7k/8/8/8/8/8/6p1/K7 w - - 0 1";
+  const line = inspectLine(fen, "a1a2 g2g1q");
+  assert.equal(line.rootPromotions, 0);
+  assert.equal(line.opponentPromotions, 1);
+  assert.equal(chooseCreativeCandidate([
+    { fen, multipv: 1, uci: "a1b1", cp: 0, mate: null, pv: "a1b1 h8g8" },
+    { fen, multipv: 2, uci: "a1a2", cp: 0, mate: null, pv: "a1a2 g2g1q" }
+  ]), null);
 });
 
 test("converts a legal UCI principal variation to SAN", () => {
@@ -177,6 +265,12 @@ test("builds a full FEN from an editor board and validates both kings", () => {
   assert.equal(validatePositionFen(fen).fen(), game.fen());
   assert.throws(() => validatePositionFen("8/8/8/8/8/8/8/8 w - - 0 1"), /king/i);
   assert.throws(() => validatePositionFen("4k3/8/8/8/8/8/4r3/4K3 b - - 0 1"), /side that does not move|не ходит/i);
+  assert.throws(() => validatePositionFen("8/8/8/8/8/8/4k3/4K3 w - - 0 1"), /adjacent|соседних/i);
+  assert.throws(() => validatePositionFen("7k/NNNNNNNN/NNNNNNNN/8/8/8/8/K7 w - - 0 1"), /piece|фигур/i);
+  assert.throws(() => validatePositionFen("4k3/8/8/8/8/8/8/4K3 w K - 0 1"), /castling|рокировки/i);
+  assert.throws(() => validatePositionFen("4k3/8/8/8/8/8/8/4K3 w - e3 0 1"), /en.passant|проходе/i);
+  assert.throws(() => validatePositionFen("4k3/8/8/4p3/8/8/8/4K3 w - e6 2 2"), /halfmove|полуходов/i);
+  assert.doesNotThrow(() => validatePositionFen("4k3/8/8/4p3/8/8/8/4K3 w - e6 0 2"));
 });
 
 test("recognizes terminal positions and reports claimable draws without treating them as terminal", () => {

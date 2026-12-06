@@ -14,7 +14,7 @@ const server = await preview({
 
 const address = server.httpServer.address();
 const baseUrl = "http://127.0.0.1:" + address.port + basePath;
-const get = (path) => fetch(baseUrl + path);
+const get = (path, init) => fetch(baseUrl + path, init);
 
 try {
   const indexResponse = await get("");
@@ -25,15 +25,16 @@ try {
   assert.ok(scriptPath?.startsWith(basePath), "JavaScript URL carries the repository base path");
   assert.ok(stylesheetPath?.startsWith(basePath), "CSS URL carries the repository base path");
 
-  const [script, stylesheet, manifest, serviceWorker, wasm, icon] = await Promise.all([
+  const [script, stylesheet, manifest, serviceWorker, wasm, fullEngine, icon] = await Promise.all([
     fetch("http://127.0.0.1:" + address.port + scriptPath),
     fetch("http://127.0.0.1:" + address.port + stylesheetPath),
     get("manifest.webmanifest"),
     get("sw.js"),
     get("engine/stockfish-19-lite-single.wasm"),
+    get("engine/full/stockfish-19-single.wasm", { method: "HEAD" }),
     get("icons/repsachess.png")
   ]);
-  for (const response of [script, stylesheet, manifest, serviceWorker, wasm, icon]) {
+  for (const response of [script, stylesheet, manifest, serviceWorker, wasm, fullEngine, icon]) {
     assert.equal(response.status, 200, "Pages asset is served: " + response.url);
   }
 

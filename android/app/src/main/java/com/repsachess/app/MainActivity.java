@@ -49,9 +49,11 @@ public final class MainActivity extends Activity {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
-                if ("/engine/stockfish-19-lite-single.wasm".equals(uri.getPath())) {
+                if ("/engine/stockfish-19-lite-single.wasm".equals(uri.getPath()) ||
+                        "/engine/full/stockfish-19-single.wasm".equals(uri.getPath())) {
                     try {
-                        InputStream wasm = getAssets().open("engine/stockfish-19-lite-single.wasm");
+                        String assetPath = uri.getPath().substring(1);
+                        InputStream wasm = getAssets().open(assetPath);
                         return new WebResourceResponse("application/wasm", null, wasm);
                     } catch (IOException ignored) {
                         return null;

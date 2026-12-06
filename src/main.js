@@ -18,7 +18,12 @@ const PIECES = {
 };
 const rootElement = document.querySelector("#app");
 const APP_BASE_PATH = import.meta.env.BASE_URL;
-const engine = new UciEngine(APP_BASE_PATH + "engine/stockfish-19-lite-single.js");
+const deviceMemoryGb = Number(navigator.deviceMemory);
+const hardwareCores = Number(navigator.hardwareConcurrency) || 2;
+const preferFullEngine = (deviceMemoryGb >= 4 && hardwareCores >= 4) || (!Number.isFinite(deviceMemoryGb) && hardwareCores >= 8);
+const liteEngineUrl = APP_BASE_PATH + "engine/stockfish-19-lite-single.js";
+const fullEngineUrl = APP_BASE_PATH + "engine/full/stockfish-19-single.js";
+const engine = new UciEngine(preferFullEngine ? fullEngineUrl : liteEngineUrl, preferFullEngine ? liteEngineUrl : null);
 let toastTimer;
 let progressTimer;
 let deferredInstallPrompt = null;
@@ -29,8 +34,10 @@ let state = {
   selectedSquare: null,
   dragSource: null,
   suppressNextClick: false,
+  analysisId: 0,
+  renderDeferred: false,
   engineStatus: "Загрузка Stockfish",
-  engineDepth: 10,
+  engineDepth: 24,
   maxLoss: 50,
   candidates: [],
   best: null,
@@ -64,6 +71,10 @@ function currentGame() {
   return new Chess(currentFen());
 }
 
+function engineName() {
+  return engine.profile === "full" ? "Stockfish 19" : "Stockfish 19 Lite";
+}
+
 function createNode(fen, parent = null, move = null) {
   return { fen, parent, move, children: [], ply: parent ? parent.ply + 1 : 0 };
 }
@@ -88,6 +99,15 @@ function scoreForWhite(candidate, sideToMove) {
 }
 
 function scoreToHeight(candidate) {
+  if (Array.isArray(candidate?.wdl) && candidate.wdl.length === 3) {
+    const [wins, draws, losses] = candidate.wdl.map(Number);
+    const total = wins + draws + losses;
+    if (Number.isFinite(total) && total > 0) {
+      const expectedForSideToMove = (wins + draws / 2) / total;
+      const expectedForWhite = currentGame().turn() === "w" ? expectedForSideToMove : 1 - expectedForSideToMove;
+      return Math.max(4, Math.min(96, 4 + expectedForWhite * 92));
+    }
+  }
   const cp = scoreForWhite(candidate, currentGame().turn());
   return Math.max(4, Math.min(96, 50 + cp / 18));
 }
@@ -237,15 +257,16 @@ function editorRights() {
 
 function editorMarkup() {
   const editor = state.editor;
-  const palette = ["wq", "wr", "wb", "wn", "wp", "bq", "br", "bb", "bn", "bp"];
+  const palette = ["wk", "wq", "wr", "wb", "wn", "wp", "bk", "bq", "br", "bb", "bn", "bp"];
   return '<div class="modal-backdrop" data-dismiss="true"><section class="modal editor-modal" role="dialog" aria-modal="true" aria-labelledby="editor-title">' +
     '<div class="modal-heading"><div><p class="eyebrow">POSITION LAB</p><h2 id="editor-title">Редактор позиции</h2></div>' +
     '<button class="icon-button" data-action="close-modal" aria-label="Закрыть">×</button></div>' +
     '<p class="modal-copy">Выберите фигуру для установки или коснитесь фигуры на доске, чтобы переместить её.</p>' +
     '<div class="editor-layout"><div class="editor-board-wrap">' + boardMarkup(null, { editing: true }) + "</div>" +
     '<div class="editor-tools"><div class="tool-section"><h3>Фигуры</h3><div class="piece-palette">' +
-    palette.map((id) => '<button class="palette-piece' + (editor.tray?.color + editor.tray?.type === id ? " active" : "") +
+    palette.map((id) => '<button class="palette-piece' + (editor.tray && typeof editor.tray === "object" && editor.tray.color + editor.tray.type === id ? " active" : "") +
       '" data-piece="' + id + '" title="' + id + '">' + PIECES[id] + "</button>").join("") +
+    '<button class="palette-piece' + (editor.tray === "move" ? " active" : "") + '" data-piece="move" title="Переместить">↔</button>' +
     '<button class="palette-piece erase-tool' + (editor.tray === "erase" ? " active" : "") + '" data-piece="erase" title="Удалить">⌫</button>' +
     "</div></div>" +
     '<div class="tool-section"><h3>Позиция</h3><div class="segmented">' +
@@ -258,7 +279,7 @@ function editorMarkup() {
     '<div class="tool-section"><h3>Взятие на проходе</h3><input class="text-field" id="editor-ep" maxlength="2" placeholder="—" value="' +
     escapeHtml(editor.ep === "-" ? "" : editor.ep) + '"><p class="field-hint">Например, e3</p></div>' +
     '<div class="tool-section"><h3>FEN</h3><input class="text-field" id="editor-fen" value="' +
-    escapeHtml(positionFromEditor(editor.board, editor.turn, editor.rights, editor.ep, editor.halfmove, editor.fullmove)) + '">' +
+    escapeHtml(editor.fenDraft ?? positionFromEditor(editor.board, editor.turn, editor.rights, editor.ep, editor.halfmove, editor.fullmove)) + '">' +
     '<button class="subtle-button full-width" data-action="load-fen">Загрузить FEN</button></div>' +
     (editor.error ? '<p class="inline-error">' + escapeHtml(editor.error) + "</p>" : "") +
     '<button class="primary-button full-width" data-action="analyze-position">Применить и анализировать</button></div></div></section></div>';
@@ -270,7 +291,8 @@ function settingsMarkup() {
     '<button class="icon-button" data-action="close-modal" aria-label="Закрыть">×</button></div>' +
     '<div class="setting-row"><div><strong>Глубина</strong><span>Чем выше глубина, тем дольше расчёт</span></div>' +
     '<output id="depth-value">' + state.engineDepth + "</output></div>" +
-    '<input id="depth-control" type="range" min="8" max="18" step="1" value="' + state.engineDepth + '">' +
+    '<input id="depth-control" type="range" min="8" max="40" step="1" value="' + state.engineDepth + '">' +
+    '<p class="field-hint">Сначала показывается быстрый лучший ход, затем углубляются кандидаты. Полная нейросеть включается автоматически на устройствах от 4 ГБ памяти; при ошибке используется Lite.</p>' +
     '<div class="setting-row"><div><strong>Допустимая потеря</strong><span>Максимальная разница от лучшего хода</span></div>' +
     '<output id="loss-value">' + (state.maxLoss / 100).toFixed(2) + "</output></div>" +
     '<input id="loss-control" type="range" min="0" max="50" step="5" value="' + state.maxLoss + '">' +
@@ -294,6 +316,11 @@ function modalMarkup() {
 }
 
 function render() {
+  if (state.dragSource) {
+    state.renderDeferred = true;
+    return;
+  }
+  state.renderDeferred = false;
   const game = currentGame();
   const turn = game.turn() === "w" ? "Ход белых" : "Ход чёрных";
   const height = scoreToHeight(state.best);
@@ -348,7 +375,7 @@ function render() {
     renderCandidates(),
     '<div class="candidate-note">Творческие варианты проходят проверку оценки. Движок работает на устройстве.</div></section>',
     '<div class="privacy-note"><span class="privacy-icon">◉</span><span>Позиция и расчёт остаются на этом устройстве.</span></div></aside></section>',
-    '<footer class="footer"><span>repsachess <span class="footer-separator">·</span> Stockfish 19 Lite</span><span>Помощник для разрешённого анализа</span></footer>',
+    '<footer class="footer"><span>repsachess <span class="footer-separator">·</span> ' + engineName() + '</span><span>Помощник для разрешённого анализа</span></footer>',
     modalMarkup(),
     '<div id="toast" class="toast" role="status" aria-live="polite"></div>',
     "</main>"
@@ -384,6 +411,8 @@ function outcomeStatus(outcome) {
 
 function analyzeCurrent() {
   const fen = currentFen();
+  const analysisId = ++state.analysisId;
+  const isCurrentAnalysis = () => state.analysisId === analysisId && state.current?.fen === fen;
   let game;
   try {
     game = validatePositionFen(fen);
@@ -414,38 +443,68 @@ function analyzeCurrent() {
   }
   const isCheck = game.isCheck();
   const claimNotice = outcome ? outcomeStatus(outcome) + " · " : "";
-  state.engineStatus = claimNotice + (isCheck ? "Шах · " : "") + "Stockfish анализирует…";
+  state.engineStatus = claimNotice + (isCheck ? "Шах · " : "") + "Быстрый поиск · " + engineName();
   let lastUiUpdate = 0;
   engine.requestAnalysis({
     fen,
-    multipv: 8,
-    depth: state.engineDepth,
+    multipv: 1,
+    depth: 8,
     onUpdate: (lines) => {
-      if (state.current?.fen !== fen) return;
+      if (!isCurrentAnalysis()) return;
       const now = Date.now();
-      if (now - lastUiUpdate < 400 && lines[0]?.depth < state.engineDepth) return;
+      if (now - lastUiUpdate < 350) return;
       lastUiUpdate = now;
       state.candidates = lines.map((line) => ({ ...line, fen }));
       state.best = state.candidates[0] || null;
       state.creative = null;
-      state.engineStatus = claimNotice + (isCheck ? "Шах · " : "") + "Глубина " + (lines[0]?.depth || 0) + " · Stockfish 19 Lite";
+      state.engineStatus = claimNotice + (isCheck ? "Шах · " : "") + "Предварительно · глубина " + (lines[0]?.depth || 0) + " · " + engineName();
       render();
     },
     onComplete: (lines) => {
-      if (state.current?.fen !== fen) return;
+      if (!isCurrentAnalysis()) return;
       state.candidates = lines.map((line) => ({ ...line, fen }));
       state.best = state.candidates[0] || null;
-      const creative = chooseCreativeCandidate(state.candidates, state.maxLoss);
-      state.creative = null;
-      if (creative) {
-        verifyCreativeCandidate(fen, claimNotice);
-        return;
-      }
-      state.engineStatus = claimNotice + (isCheck ? "Шах · глубина " : "Готово · глубина ") + (lines[0]?.depth || 0);
+      state.engineStatus = claimNotice + "Ищем кандидаты · предварительный ход найден · " + engineName();
       render();
+      let candidateUiUpdate = 0;
+      engine.requestAnalysis({
+        fen,
+        multipv: 8,
+        depth: state.engineDepth,
+        onUpdate: (candidateLines) => {
+          if (!isCurrentAnalysis()) return;
+          const now = Date.now();
+          if (now - candidateUiUpdate < 500 && candidateLines[0]?.depth < state.engineDepth) return;
+          candidateUiUpdate = now;
+          state.candidates = candidateLines.map((line) => ({ ...line, fen }));
+          state.best = state.candidates[0] || state.best;
+          state.creative = null;
+          state.engineStatus = claimNotice + "Кандидаты · глубина " + (candidateLines[0]?.depth || 0) + " · " + engineName();
+          render();
+        },
+        onComplete: (candidateLines) => {
+          if (!isCurrentAnalysis()) return;
+          state.candidates = candidateLines.map((line) => ({ ...line, fen }));
+          state.best = state.candidates[0] || state.best;
+          const creative = chooseCreativeCandidate(state.candidates, state.maxLoss);
+          state.creative = null;
+          if (creative) {
+            verifyCreativeCandidate(fen, claimNotice, analysisId, creative);
+            return;
+          }
+          state.engineStatus = claimNotice + (isCheck ? "Шах · глубина " : "Готово · глубина ") + (candidateLines[0]?.depth || 0) + " · " + engineName();
+          render();
+        },
+        onError: (message) => {
+          if (!isCurrentAnalysis()) return;
+          state.engineStatus = "Ошибка движка";
+          render();
+          showToast(message || "Stockfish не смог проанализировать позицию.");
+        }
+      });
     },
     onError: (message) => {
-      if (state.current?.fen !== fen) return;
+      if (!isCurrentAnalysis()) return;
       state.engineStatus = "Ошибка движка";
       render();
       showToast(message || "Stockfish не смог проанализировать позицию.");
@@ -453,22 +512,25 @@ function analyzeCurrent() {
   });
 }
 
-function verifyCreativeCandidate(fen, statusPrefix = "") {
+function verifyCreativeCandidate(fen, statusPrefix = "", analysisId = state.analysisId, creativeCandidate = state.creative) {
+  const isCurrentAnalysis = () => state.analysisId === analysisId && state.current?.fen === fen;
+  if (!state.best?.uci || !creativeCandidate?.uci || state.best.uci === creativeCandidate.uci) return;
   state.verifying = true;
   state.creative = null;
   state.engineStatus = statusPrefix + "Проверяем творческий ход…";
   render();
-  const verificationDepth = Math.min(20, state.engineDepth + 2);
+  const verificationDepth = Math.min(40, Math.max(state.engineDepth, state.best.depth || 0) + 2);
   engine.requestAnalysis({
     fen,
-    multipv: 8,
+    multipv: 2,
     depth: verificationDepth,
+    rootMoves: [state.best.uci, creativeCandidate.uci],
     onUpdate: (lines) => {
-      if (state.current?.fen !== fen || !lines[0]) return;
-      state.engineStatus = statusPrefix + "Проверка безопасности · глубина " + lines[0].depth;
+      if (!isCurrentAnalysis() || !lines[0]) return;
+      state.engineStatus = statusPrefix + "Проверка ходов · глубина " + lines[0].depth + " · " + engineName();
     },
     onComplete: (lines) => {
-      if (state.current?.fen !== fen) return;
+      if (!isCurrentAnalysis()) return;
       if (!lines[0]) {
         state.creative = null;
         state.verifying = false;
@@ -482,7 +544,7 @@ function verifyCreativeCandidate(fen, statusPrefix = "") {
       const refinedCreative = chooseCreativeCandidate(refinedLines, state.maxLoss);
       if (refinedCreative) {
         state.creative = refinedCreative;
-        state.engineStatus = statusPrefix + "Ход проверен";
+        state.engineStatus = statusPrefix + "Ход проверен · глубина " + (lines[0]?.depth || 0) + " · " + engineName();
       } else {
         state.creative = null;
         state.engineStatus = statusPrefix + "Творческий ход отклонён";
@@ -491,7 +553,7 @@ function verifyCreativeCandidate(fen, statusPrefix = "") {
       render();
     },
     onError: () => {
-      if (state.current?.fen !== fen) return;
+      if (!isCurrentAnalysis()) return;
       state.creative = null;
       state.verifying = false;
       state.engineStatus = statusPrefix + "Готово · творческий ход не прошёл проверку";
@@ -510,6 +572,8 @@ function showToast(message) {
 }
 
 function openEditor() {
+  engine.stop();
+  state.analysisId += 1;
   const game = currentGame();
   const fields = currentFen().split(" ");
   const rightsString = fields[2] || "-";
@@ -527,6 +591,7 @@ function openEditor() {
     fullmove: Number(fields[5] || 1),
     tray: null,
     source: null,
+    fenDraft: null,
     error: ""
   };
   state.modal = "editor";
@@ -540,6 +605,7 @@ function editorFen() {
 }
 
 function loadEditorFen(value) {
+  state.editor.fenDraft = value;
   try {
     const game = validatePositionFen(value.trim());
     const fields = game.fen().split(" ");
@@ -553,6 +619,7 @@ function loadEditorFen(value) {
     state.editor.ep = fields[3] === "-" ? "" : fields[3];
     state.editor.halfmove = Number(fields[4] || 0);
     state.editor.fullmove = Number(fields[5] || 1);
+    state.editor.fenDraft = game.fen();
     state.editor.error = "";
     render();
   } catch (error) {
@@ -662,16 +729,18 @@ function handleEditorSquare(square) {
     editor.halfmove = 0;
     editor.fullmove = 1;
     editor.source = null;
+    editor.fenDraft = null;
     editor.error = "";
     render();
     return;
   }
 
-  if (editor.tray) {
+  if (editor.tray && editor.tray !== "move") {
     editor.board[row][file] = { type: editor.tray.type, color: editor.tray.color };
     editor.ep = "";
     editor.halfmove = 0;
     editor.fullmove = 1;
+    editor.fenDraft = null;
     editor.error = "";
     render();
     return;
@@ -688,6 +757,7 @@ function handleEditorSquare(square) {
       editor.ep = "";
       editor.halfmove = 0;
       editor.fullmove = 1;
+      editor.fenDraft = null;
       editor.source = null;
       editor.error = "";
     }
@@ -699,6 +769,25 @@ function handleEditorSquare(square) {
     editor.source = square;
     render();
   }
+}
+
+function finishSquareDrag(from, to) {
+  state.dragSource = null;
+  if (!from || !to || from === to) return false;
+  if (state.modal === "editor") {
+    state.editor.tray = "move";
+    state.editor.source = from;
+    handleEditorSquare(to);
+  } else {
+    addMove(from, to, null);
+  }
+  state.suppressNextClick = true;
+  setTimeout(() => { state.suppressNextClick = false; }, 250);
+  return true;
+}
+
+function flushDeferredRender() {
+  if (!state.dragSource && state.renderDeferred) render();
 }
 
 function navigateTo(node) {
@@ -717,9 +806,10 @@ function moveToEnd(node) {
 function handleAction(action) {
   if (action === "open-editor") return openEditor();
   if (action === "close-modal") {
+    const resumeAnalysis = state.modal === "editor" || state.modal === "settings";
     state.modal = null;
     state.editor = null;
-    return render();
+    return resumeAnalysis ? renderThenAnalyze() : render();
   }
   if (action === "toggle-menu") {
     state.menuOpen = !state.menuOpen;
@@ -730,6 +820,8 @@ function handleAction(action) {
     return render();
   }
   if (action === "open-settings") {
+    engine.stop();
+    state.analysisId += 1;
     state.menuOpen = false;
     state.modal = "settings";
     return render();
@@ -752,6 +844,7 @@ function handleAction(action) {
     state.editor.halfmove = 0;
     state.editor.fullmove = 1;
     state.editor.source = null;
+    state.editor.fenDraft = null;
     state.editor.error = "";
     return render();
   }
@@ -763,6 +856,7 @@ function handleAction(action) {
     state.editor.halfmove = 0;
     state.editor.fullmove = 1;
     state.editor.source = null;
+    state.editor.fenDraft = null;
     state.editor.error = "";
     return render();
   }
@@ -812,21 +906,30 @@ function attachHandlers() {
       event.dataTransfer?.setData("text/plain", state.dragSource);
     });
     cell.addEventListener("dragover", (event) => event.preventDefault());
-    cell.addEventListener("dragend", () => { state.dragSource = null; });
+    cell.addEventListener("dragend", () => { state.dragSource = null; flushDeferredRender(); });
+    cell.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0 || !cell.querySelector(".piece")) return;
+      state.dragSource = cell.dataset.square;
+      try { cell.setPointerCapture(event.pointerId); } catch { /* Pointer capture is optional. */ }
+    });
+    cell.addEventListener("pointerup", (event) => {
+      const from = state.dragSource;
+      const target = document.elementFromPoint(event.clientX, event.clientY)?.closest(".square");
+      state.dragSource = null;
+      if (from && target?.dataset.square && from !== target.dataset.square) {
+        finishSquareDrag(from, target.dataset.square);
+        event.preventDefault();
+        flushDeferredRender();
+      } else {
+        setTimeout(flushDeferredRender, 0);
+      }
+    });
+    cell.addEventListener("pointercancel", () => { state.dragSource = null; flushDeferredRender(); });
     cell.addEventListener("drop", (event) => {
       event.preventDefault();
       const from = state.dragSource || event.dataTransfer?.getData("text/plain");
       if (!from) return;
-      if (state.modal === "editor") {
-        state.editor.tray = null;
-        state.editor.source = from;
-        handleEditorSquare(cell.dataset.square);
-      } else {
-        addMove(from, cell.dataset.square, null);
-      }
-      state.suppressNextClick = true;
-      setTimeout(() => { state.suppressNextClick = false; }, 250);
-      state.dragSource = null;
+      finishSquareDrag(from, cell.dataset.square);
     });
   });
 
@@ -849,7 +952,7 @@ function attachHandlers() {
       const value = button.dataset.piece;
       state.editor.tray = value === "erase"
         ? "erase"
-        : { color: value[0], type: value[1] };
+        : value === "move" ? "move" : { color: value[0], type: value[1] };
       state.editor.source = null;
       render();
     });
@@ -858,6 +961,7 @@ function attachHandlers() {
   rootElement.querySelectorAll("[data-turn]").forEach((button) => {
     button.addEventListener("click", () => {
       state.editor.turn = button.dataset.turn;
+      state.editor.fenDraft = null;
       render();
     });
   });
@@ -865,6 +969,7 @@ function attachHandlers() {
   rootElement.querySelectorAll("[data-right]").forEach((input) => {
     input.addEventListener("change", () => {
       state.editor.rights[input.dataset.right] = input.checked;
+      state.editor.fenDraft = null;
     });
   });
 
@@ -880,11 +985,11 @@ function attachHandlers() {
   const epInput = rootElement.querySelector("#editor-ep");
   epInput?.addEventListener("input", () => {
     state.editor.ep = epInput.value.trim();
+    state.editor.fenDraft = null;
   });
   const fenInput = rootElement.querySelector("#editor-fen");
   fenInput?.addEventListener("input", () => {
-    const active = document.activeElement;
-    if (active === fenInput) fenInput.dataset.dirty = "true";
+    state.editor.fenDraft = fenInput.value;
   });
 
   const depth = rootElement.querySelector("#depth-control");
@@ -901,9 +1006,11 @@ function attachHandlers() {
 
   rootElement.querySelector(".modal-backdrop[data-dismiss='true']")?.addEventListener("click", (event) => {
     if (event.target === event.currentTarget) {
+      const resumeAnalysis = state.modal === "editor" || state.modal === "settings";
       state.modal = null;
       state.editor = null;
-      render();
+      if (resumeAnalysis) renderThenAnalyze();
+      else render();
     }
   });
 }

@@ -1,4 +1,5 @@
 node_modules/
+public/engine/full/
 .cache/
 .gradle-local/
 android/.gradle/

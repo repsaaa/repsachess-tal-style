@@ -35,7 +35,7 @@ export function materialDifference(game, color) {
   return materialByColor(game, color) - materialByColor(game, opponent);
 }
 
-export function readPrincipalVariation(fen, pv, maxPlies = 10) {
+export function readPrincipalVariation(fen, pv, maxPlies = 80) {
   const game = new Chess(fen);
   const sans = [];
   for (const token of String(pv || "").split(/\s+/).slice(0, maxPlies)) {
@@ -80,17 +80,27 @@ export function groupMoveHistory(path) {
   return groups;
 }
 
-export function inspectLine(fen, pv) {
+export function inspectLine(fen, pv, maxPlies = 80) {
   const game = new Chess(fen);
   const rootColor = game.turn();
   const before = materialDifference(game, rootColor);
   let checks = 0;
   let captures = 0;
+  let rootChecks = 0;
+  let opponentChecks = 0;
+  let rootCaptures = 0;
+  let opponentCaptures = 0;
   let promotions = 0;
+  let rootPromotions = 0;
+  let opponentPromotions = 0;
   let firstMove = null;
   let parsedPlies = 0;
+  let offeredSacrifice = null;
+  let acceptedSacrifice = false;
+  let sacrificeRecovered = false;
 
-  for (const token of String(pv || "").split(/\s+/).slice(0, 8)) {
+  const tokens = String(pv || "").trim().split(/\s+/).filter(Boolean).slice(0, Math.max(0, maxPlies));
+  for (const token of tokens) {
     if (!/^[a-h][1-8][a-h][1-8][qrbn]?$/i.test(token)) break;
     try {
       const move = game.move({
@@ -99,10 +109,46 @@ export function inspectLine(fen, pv) {
         promotion: token[4]?.toLowerCase()
       });
       if (!move) break;
-      if (parsedPlies === 0) firstMove = move;
-      if (move.captured) captures += PIECE_VALUES[move.captured];
-      if (move.promotion) promotions += 1;
-      if (game.isCheck()) checks += 1;
+      if (parsedPlies === 0) {
+        firstMove = move;
+        if (!move.captured) {
+          const movedPiece = game.get(move.to);
+          const legalTakes = game.moves({ verbose: true }).filter((reply) => reply.color !== rootColor && reply.to === move.to && reply.captured);
+          if (movedPiece && legalTakes.length) {
+            offeredSacrifice = {
+              square: move.to,
+              piece: movedPiece.type,
+              value: PIECE_VALUES[movedPiece.type],
+              capturable: true
+            };
+          }
+        }
+      } else if (parsedPlies === 1 && offeredSacrifice && move.color !== rootColor && move.to === offeredSacrifice.square && move.captured) {
+        acceptedSacrifice = true;
+      } else if (offeredSacrifice && acceptedSacrifice && move.color === rootColor && move.to === offeredSacrifice.square && move.captured) {
+        sacrificeRecovered = true;
+      }
+      if (move.captured) {
+        captures += PIECE_VALUES[move.captured];
+        if (move.color === rootColor) rootCaptures += PIECE_VALUES[move.captured];
+        else opponentCaptures += PIECE_VALUES[move.captured];
+      }
+      if (move.promotion) {
+        promotions += 1;
+        if (move.color === rootColor) {
+          if (parsedPlies < 8) rootPromotions += 1;
+        } else {
+          opponentPromotions += 1;
+        }
+      }
+      if (game.isCheck()) {
+        checks += 1;
+        if (move.color === rootColor) {
+          if (parsedPlies < 8) rootChecks += 1;
+        } else {
+          opponentChecks += 1;
+        }
+      }
       parsedPlies += 1;
     } catch {
       break;
@@ -116,7 +162,16 @@ export function inspectLine(fen, pv) {
     materialLoss: Math.max(0, before - after),
     checks,
     captures,
+    rootChecks,
+    opponentChecks,
+    rootCaptures,
+    opponentCaptures,
+    offeredSacrifice,
+    acceptedSacrifice,
+    sacrificeRecovered,
     promotions,
+    rootPromotions,
+    opponentPromotions,
     parsedPlies,
     san: readPrincipalVariation(fen, pv)
   };
@@ -124,11 +179,16 @@ export function inspectLine(fen, pv) {
 
 export function creativeScore(line) {
   const info = inspectLine(line.fen, line.pv);
-  const sacrifice = Math.min(1, info.materialLoss / 3.5);
-  const defenseDifficulty = Math.min(1, (info.checks * 0.34) + (info.captures * 0.1) + (info.parsedPlies >= 6 ? 0.2 : 0));
-  const tactical = Math.min(1, (info.checks * 0.22) + (info.captures * 0.12) + (info.promotions * 0.55));
-  const initiative = Math.min(1, (info.checks * 0.25) + (info.captures * 0.08) + (info.parsedPlies >= 6 ? 0.12 : 0));
-  const nonObvious = line.isBest ? 0 : 1;
+  const soundSacrifice = info.offeredSacrifice && info.materialLoss >= 1 && !info.sacrificeRecovered;
+  const sacrifice = soundSacrifice
+    ? Math.min(1, info.offeredSacrifice.value / 5)
+    : 0;
+  // Reply difficulty requires a separate opponent-rooted engine search. Until that is available,
+  // keep this signal neutral instead of inferring it from check count or PV length.
+  const defenseDifficulty = Math.max(0, Math.min(1, Number(line.defenseDifficulty) || 0));
+  const tactical = Math.min(1, (info.rootChecks * 0.5) + (info.rootPromotions * 0.55));
+  const initiative = Math.min(1, (info.rootChecks * 0.5) + (soundSacrifice ? 0.2 : 0));
+  const nonObvious = Math.max(0, Math.min(1, Number(line.nonObviousness) || 0));
   const score = Math.round(
     sacrifice * 35 +
     defenseDifficulty * 25 +
@@ -181,6 +241,7 @@ export function wdlExpectedScoreLoss(best, candidate) {
 }
 
 export function isCandidateSafe(best, candidate, maxLoss = 50) {
+  if (best?.bound || candidate?.bound) return false;
   if (evaluationLoss(best, candidate) > evaluationSafetyLimit(best, maxLoss)) return false;
   const wdlLoss = wdlExpectedScoreLoss(best, candidate);
   return wdlLoss === null || wdlLoss <= MAX_WDL_EXPECTED_SCORE_LOSS + 1e-9;
@@ -205,10 +266,9 @@ export function chooseCreativeCandidate(candidates, maxLoss = 50) {
 }
 
 function hasCreativeEvidence(signals) {
-  return signals.materialLoss >= 1 ||
-    signals.promotions > 0 ||
-    signals.checks >= 2 ||
-    (signals.captures >= 2 && signals.parsedPlies >= 6);
+  return (signals.offeredSacrifice?.capturable && signals.materialLoss >= 1 && !signals.sacrificeRecovered) ||
+    signals.rootPromotions > 0 ||
+    signals.rootChecks >= 2;
 }
 
 export function positionFromEditor(board, turn, rights, ep = "-", halfmove = 0, fullmove = 1) {
@@ -261,16 +321,39 @@ export function getPositionOutcome(game, historyFens = []) {
 }
 
 export function validatePositionFen(fen) {
-  const game = new Chess(fen);
+  const fields = String(fen || "").trim().split(/\s+/);
+  if (fields.length !== 6) throw new Error("Укажите FEN полностью: расстановка, очередь хода, рокировка, взятие на проходе и счётчики.");
+  if (!/^\d+$/.test(fields[4]) || !/^\d+$/.test(fields[5]) || Number(fields[5]) < 1) {
+    throw new Error("В FEN должны быть неотрицательный счётчик полуходов и номер хода от 1.");
+  }
+  let game;
+  try {
+    game = new Chess(fields.join(" "));
+  } catch (error) {
+    throw new Error("Некорректная FEN-позиция: " + (error.message || "проверьте запись и правила шахмат."));
+  }
   const board = game.board();
   const kings = { w: 0, b: 0 };
+  const pieceCounts = { w: 0, b: 0 };
+  const pawnCounts = { w: 0, b: 0 };
   let opposingKingSquare = null;
+  let whiteKingPosition = null;
+  let blackKingPosition = null;
   for (let rowIndex = 0; rowIndex < board.length; rowIndex += 1) {
     const row = board[rowIndex];
     for (let file = 0; file < row.length; file += 1) {
       const piece = row[file];
+      if (piece) {
+        pieceCounts[piece.color] += 1;
+        if (piece.type === "p") pawnCounts[piece.color] += 1;
+        if (piece.type === "p" && (rowIndex === 0 || rowIndex === 7)) {
+          throw new Error("Пешка не может находиться на первой или восьмой горизонтали без превращения.");
+        }
+      }
       if (piece?.type === "k") {
         kings[piece.color] += 1;
+        if (piece.color === "w") whiteKingPosition = [file, 7 - rowIndex];
+        else blackKingPosition = [file, 7 - rowIndex];
         if (piece.color !== game.turn()) opposingKingSquare = String.fromCharCode(97 + file) + String(8 - rowIndex);
       }
     }
@@ -278,8 +361,42 @@ export function validatePositionFen(fen) {
   if (kings.w !== 1 || kings.b !== 1) {
     throw new Error("На доске должен быть ровно один белый и один чёрный король.");
   }
+  if (pieceCounts.w > 16 || pieceCounts.b > 16 || pawnCounts.w > 8 || pawnCounts.b > 8) {
+    throw new Error("Позиция содержит невозможное количество фигур или пешек.");
+  }
+  if (Math.max(Math.abs(whiteKingPosition[0] - blackKingPosition[0]), Math.abs(whiteKingPosition[1] - blackKingPosition[1])) <= 1) {
+    throw new Error("Короли не могут находиться на соседних клетках.");
+  }
   if (game.isAttacked(opposingKingSquare, game.turn())) {
     throw new Error("Позиция некорректна: король стороны, которая не ходит, находится под шахом.");
+  }
+  const rights = fields[2] === "-" ? "" : fields[2];
+  const castlingSquares = {
+    K: ["e1", "h1", "w"], Q: ["e1", "a1", "w"],
+    k: ["e8", "h8", "b"], q: ["e8", "a8", "b"]
+  };
+  for (const right of rights) {
+    const [kingSquare, rookSquare, color] = castlingSquares[right] || [];
+    if (!kingSquare || game.get(kingSquare)?.type !== "k" || game.get(kingSquare)?.color !== color ||
+        game.get(rookSquare)?.type !== "r" || game.get(rookSquare)?.color !== color) {
+      throw new Error("Право рокировки требует короля и ладью на исходных клетках.");
+    }
+  }
+  const ep = fields[3];
+  if (ep !== "-") {
+    if (Number(fields[4]) !== 0) {
+      throw new Error("После хода с взятием на проходе счётчик полуходов в FEN должен быть равен нулю.");
+    }
+    const [file, rankText] = ep;
+    const rank = Number(rankText);
+    const expectedRank = game.turn() === "b" ? 3 : 6;
+    const pawnSquare = file + String(rank + (game.turn() === "b" ? 1 : -1));
+    const startSquare = file + String(rank + (game.turn() === "b" ? -1 : 1));
+    const justMovedColor = game.turn() === "b" ? "w" : "b";
+    const pawn = game.get(pawnSquare);
+    if (rank !== expectedRank || game.get(ep) || pawn?.type !== "p" || pawn.color !== justMovedColor || game.get(startSquare)) {
+      throw new Error("Некорректное поле взятия на проходе в FEN.");
+    }
   }
   return game;
 }
