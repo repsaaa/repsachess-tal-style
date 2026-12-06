@@ -2,6 +2,12 @@
 
 Локальный шахматный анализатор с интерактивной доской, редактором позиций и Stockfish 19. На устройствах с достаточной памятью выбирается полная однопоточная нейросетевая сборка; при нехватке ресурсов или ошибке запуска используется Stockfish 19 Lite. Позиция не отправляется на сервер.
 
+## Скачать
+
+- [Последний релиз Android и Linux](https://github.com/repsaaa/repsachess-tal-style/releases/latest) — APK и AppImage, когда они доступны.
+- [Windows в Edge или Chrome](https://repsaaa.github.io/repsachess-tal-style/) — установить PWA через меню браузера; EXE снят с распространения после предупреждения Defender.
+- [iPhone и iPad в Safari](https://repsaaa.github.io/repsachess-tal-style/) — «Поделиться» → «На экран Домой»; для этой версии доступна PWA, IPA не собран.
+
 ## Запуск
 
 Требуется Node.js 20.19+.
