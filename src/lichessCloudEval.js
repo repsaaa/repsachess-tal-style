@@ -4,6 +4,7 @@ import { canonicalPositionId, validatePositionFen } from "./core.js";
 const ENDPOINT = "https://lichess.org/api/cloud-eval";
 const MINIMUM_COOLDOWN_MS = 60_000;
 const MULTI_PV = 3;
+export const CLOUD_ANALYSIS_TIMEOUT_MS = 2_500;
 
 function retryDelayMs(headers, now) {
   let delay = 0;
@@ -51,9 +52,31 @@ function parseEvaluationLine(raw, fen) {
   return Object.freeze({
     moves: Object.freeze(san),
     uci: tokens[0].toLowerCase(),
+    pv: tokens.map((token) => token.toLowerCase()).join(" "),
     cp: raw.cp == null ? null : Number(raw.cp),
-    mate: raw.mate == null ? null : Number(raw.mate)
+    mate: raw.mate == null ? null : Number(raw.mate),
+    wdl: Array.isArray(raw.wdl) && raw.wdl.length === 3 && raw.wdl.every((value) => Number.isFinite(Number(value)))
+      ? raw.wdl.map(Number) : null
   });
+}
+
+/** Convert Lichess white-perspective scores to UCI's side-to-move perspective. */
+export function cloudResultAsMultiPvSnapshot(result, fen) {
+  if (result?.status !== "hit" || !Number.isInteger(result.depth) || result.depth < 1 ||
+      !Array.isArray(result.lines) || result.lines.length < MULTI_PV ||
+      result.lines.slice(0, MULTI_PV).some((line, index) => line.multipv !== index + 1)) return null;
+  let turn;
+  try { turn = new Chess(fen).turn(); } catch { return null; }
+  return Object.freeze(result.lines.slice(0, MULTI_PV).map((line) => Object.freeze({
+    depth: result.depth,
+    multipv: line.multipv,
+    cp: line.cp == null ? null : (turn === "w" ? line.cp : -line.cp),
+    mate: line.mate == null ? null : (turn === "w" ? line.mate : -line.mate),
+    wdl: line.wdl ? (turn === "w" ? line.wdl : [line.wdl[2], line.wdl[1], line.wdl[0]]) : null,
+    pv: line.pv,
+    uci: line.uci,
+    bound: null
+  })));
 }
 
 /** A session-only, deduplicating, serialized client. Cloud data is never engine output. */
@@ -146,7 +169,7 @@ export class LichessCloudEvalClient {
         method: "GET",
         headers: { Accept: "application/json" },
         redirect: "error",
-        signal: AbortSignal.timeout(10_000)
+        signal: AbortSignal.timeout(CLOUD_ANALYSIS_TIMEOUT_MS)
       });
       if (response.redirected || (response.url && response.url !== url.href)) {
         return Object.freeze({ status: "unavailable" });
@@ -164,7 +187,10 @@ export class LichessCloudEvalClient {
       }
       const game = new Chess(fen);
       const sideToMove = game.turn();
-      const lines = data.pvs.slice(0, MULTI_PV).map((line) => parseEvaluationLine(line, fen)).filter(Boolean);
+      const lines = data.pvs.slice(0, MULTI_PV).map((line, index) => {
+        const parsed = parseEvaluationLine(line, fen);
+        return parsed ? Object.freeze({ ...parsed, multipv: index + 1 }) : null;
+      }).filter(Boolean);
       if (!lines.length) return Object.freeze({ status: "miss" });
       return Object.freeze({
         status: "hit",

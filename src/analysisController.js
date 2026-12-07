@@ -169,7 +169,9 @@ export class AnalysisController {
     const finalSnapshot = this.objectiveSnapshot;
     if (partial) {
       if (!this.progressSnapshot?.candidates?.length && !this.progressSnapshot?.length) return false;
-    } else if (this.objectiveDepth < this.targetDepth ||
+    } else if (reason !== "cloud-cache" && (this.objectiveDepth < this.targetDepth ||
+        !isCompleteMultiPvSnapshot(finalSnapshot, this.objectiveExpectedPvs, this.positionId, this.fen))) return false;
+    if (reason === "cloud-cache" &&
         !isCompleteMultiPvSnapshot(finalSnapshot, this.objectiveExpectedPvs, this.positionId, this.fen)) return false;
     const candidates = partial
       ? (this.progressSnapshot?.candidates || this.progressSnapshot || finalSnapshot)
@@ -190,6 +192,7 @@ export class AnalysisController {
       configKey: this.configKey,
       targetDepth: this.targetDepth,
       objectiveDepth: finalDepth,
+      source: reason === "cloud-cache" ? "lichess-cloud-eval" : "stockfish",
       best,
       second,
       creative,

@@ -6,13 +6,15 @@ import {
   formatEvaluation,
   groupMoveHistory,
   getPositionOutcome,
+  isCompleteMultiPvSnapshot,
   positionFromEditor,
   readPrincipalVariation,
+  selectStockfishAlternative,
   validatePositionFen
 } from "./core.js";
 import { UciEngine } from "./uciEngine.js";
 import { AnalysisController } from "./analysisController.js";
-import { formatCloudEvaluation, LichessCloudEvalClient } from "./lichessCloudEval.js";
+import { cloudResultAsMultiPvSnapshot, LichessCloudEvalClient } from "./lichessCloudEval.js";
 import { eraseEditorPiece, moveEditorPiece, placeEditorPiece, rememberEditorChange, restoreEditorHistory, setEditorTurn } from "./editor.js";
 import "./style.css";
 
@@ -24,6 +26,7 @@ if (window.top !== window.self) {
   throw new Error("repsachess embedding is blocked.");
 }
 const fullEngineUrl = APP_BASE_PATH + "engine/full/stockfish-19-single.js";
+const QUICK_ANALYSIS_DEPTH = 5;
 const engine = new UciEngine(fullEngineUrl);
 const lichessCloudEval = new LichessCloudEvalClient();
 const startupMarks = new Set();
@@ -36,15 +39,13 @@ markStartupOnce("app-boot");
 engine.onProgress = (progress) => {
   if (!progress || state.finalResult) return;
   if (progress.ready === true) markStartupOnce("engine-ready");
-  const percent = Math.max(0, Math.min(100, Math.round(Number(progress.percent) * 100)));
+  if (progress.ready !== true) return;
   state.engineStatus = progress.ready === true
     ? "Stockfish 19 Full загружен · запуск первого поиска"
     : "Загрузка Stockfish 19 Full · " + percent + "%";
   renderEngineViews();
 };
 let toastTimer;
-let progressTimer;
-let lastProgressRenderAt = 0;
 let editorPreviewTimer;
 let deferredInstallPrompt = null;
 const boundSquares = new WeakSet();
@@ -60,14 +61,10 @@ let state = {
   finalResult: null,
   latestPublishedSnapshot: null,
   displayedDepthFloor: 0,
-  currentSearchDepth: 0,
   objectiveBest: null,
   objectiveSecond: null,
-  liveObjectiveDepth: 0,
   renderDeferred: false,
   engineStatus: "Загрузка Stockfish",
-  engineDepth: 40,
-  engineProfile: "maximum",
   maxLoss: 50,
   cloudEvalEnabled: (() => {
     try { return localStorage.getItem("repsachess.cloudEval.enabled") === "true"; } catch { return false; }
@@ -75,7 +72,6 @@ let state = {
   cloudEvalPreview: null,
   candidates: [],
   resultPositionId: null,
-  analysisProgressDepth: 0,
   best: null,
   second: null,
   creative: null,
@@ -87,23 +83,6 @@ let state = {
   pendingPromotion: null,
   menuOpen: false
 };
-
-function renderProgressViews(immediate = false) {
-  if (immediate) {
-    clearTimeout(progressTimer);
-    progressTimer = null;
-    lastProgressRenderAt = Date.now();
-    renderEngineViews();
-    return;
-  }
-  const delay = Math.max(0, 200 - (Date.now() - lastProgressRenderAt));
-  clearTimeout(progressTimer);
-  progressTimer = setTimeout(() => {
-    progressTimer = null;
-    lastProgressRenderAt = Date.now();
-    renderEngineViews();
-  }, delay);
-}
 
 function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>"']/g, (char) => ({
@@ -141,9 +120,6 @@ function prepareResultPosition(fen) {
     state.finalResult = null;
     state.latestPublishedSnapshot = null;
     state.candidates = [];
-    state.analysisProgressDepth = 0;
-    state.currentSearchDepth = 0;
-    state.liveObjectiveDepth = 0;
     state.objectiveBest = null;
     state.objectiveSecond = null;
     state.best = null;
@@ -174,29 +150,10 @@ function applyDisplayedSnapshot(snapshot) {
   state.candidates = snapshot ? [...snapshot.candidates] : [];
 }
 
-function acceptProgressSnapshot(lines, fen, expectedPvs, analysisId) {
-  const positionId = prepareResultPosition(fen);
-  const normalized = lines.map((line) => ({ ...line, fen, positionId, analysisId }));
-  const controller = state.analysisController;
-  if (!controller || !controller.matches({ analysisId, fen, config: currentAnalysisConfig() }) || controller.positionId !== positionId) return false;
-  const snapshot = controller.acceptProgressLines(normalized, expectedPvs, analysisId);
-  if (!snapshot) return false;
-  if (snapshot.objectiveDepth < state.displayedDepthFloor) return true;
-  state.displayedDepthFloor = 0;
-  state.latestPublishedSnapshot = snapshot;
-  applyDisplayedSnapshot(snapshot);
-  state.objectiveBest = snapshot.best;
-  state.objectiveSecond = snapshot.second;
-  state.analysisProgressDepth = snapshot.objectiveDepth;
-  state.liveObjectiveDepth = Math.max(state.liveObjectiveDepth, snapshot.objectiveDepth);
-  state.currentSearchDepth = Math.max(state.currentSearchDepth, snapshot.objectiveDepth);
-  return true;
-}
-
 function acceptCandidateSnapshot(lines, fen, expectedPvs, analysisId) {
   const positionId = prepareResultPosition(fen);
   const normalized = lines.map((line) => ({ ...line, fen, positionId, analysisId }));
-  if (!hasCompleteMultiPvSnapshot(lines, expectedPvs)) return false;
+  if (Number(lines[0]?.depth) !== QUICK_ANALYSIS_DEPTH || !hasCompleteMultiPvSnapshot(lines, expectedPvs)) return false;
   const controller = state.analysisController;
   if (!controller || controller.positionId !== positionId || !controller.matches({ analysisId, fen, config: currentAnalysisConfig() }) ||
       !controller.acceptObjectiveSnapshot(normalized, expectedPvs, analysisId)) return false;
@@ -217,43 +174,33 @@ function publishFinalResult(reason = "target-reached") {
     state.displayedDepthFloor = 0;
     state.latestPublishedSnapshot = result;
     applyDisplayedSnapshot(result);
-    state.analysisProgressDepth = result.objectiveDepth;
   } else {
     applyDisplayedSnapshot(displayResult());
   }
   return true;
 }
 
-function currentAnalysisConfig() {
-  return { profile: state.engineProfile, depth: state.engineDepth, maxLoss: state.maxLoss, engine: engine.profile };
+function acceptCloudResult(result, fen, positionId, analysisId, config) {
+  const lines = cloudResultAsMultiPvSnapshot(result, fen);
+  const expectedPvs = 3;
+  if (!lines || new Set(lines.map((line) => line.uci)).size !== expectedPvs ||
+      !isCompleteMultiPvSnapshot(lines, expectedPvs, positionId, fen)) return false;
+  const creative = selectStockfishAlternative(lines, {
+    expectedPvs, positionId, fen, maxLoss: config.maxLoss
+  });
+  if (!creative) return false;
+  const normalized = lines.map((line) => ({ ...line, fen, positionId, analysisId }));
+  if (!state.analysisController?.matches({ analysisId, fen, config }) ||
+      !state.analysisController.acceptObjectiveSnapshot(normalized, expectedPvs, analysisId)) return false;
+  return publishFinalResult("cloud-cache");
 }
 
-function analysisStatusText() {
-  const result = displayResult();
-  if (/ошиб|недост|не поддерж/i.test(state.engineStatus)) return "Не удалось проанализировать позицию";
-  if (/^(Мат|Пат|Ничья|Можно заявить)/i.test(state.engineStatus)) return state.engineStatus;
-  if (state.finalResult && result === state.finalResult && state.finalResult.objectiveDepth >= state.displayedDepthFloor) {
-    return state.finalResult.partial
-      ? "Остановлено · " + state.finalResult.objectiveDepth + " ply"
-      : "Готово · " + state.finalResult.objectiveDepth + " ply · стрелки зафиксированы";
-  }
-  if (state.analysisPaused) {
-    return result ? "Остановлено · сохранено " + result.objectiveDepth + " ply" : "Остановлено";
-  }
-  if (state.backgroundPaused) {
-    return result ? "На паузе · сохранено " + result.objectiveDepth + " ply" : "На паузе";
-  }
-  const search = "поиск " + state.currentSearchDepth + "/" + state.engineDepth;
-  if (!state.currentSearchDepth && !result) {
-    return /загрузка/i.test(state.engineStatus)
-      ? state.engineStatus + " · первые линии появятся после загрузки движка"
-      : "Начальный расчёт Stockfish Full · " + search + " · ожидаем первые линии";
-  }
-  if (result && result.objectiveDepth > state.currentSearchDepth) {
-    return "Анализирует · " + search + " · сохранено " + result.objectiveDepth + " ply";
-  }
-  return "Анализирует · " + search + (result ? " · линии " + result.objectiveDepth + " ply" : "") +
-    " · итог фиксируется на " + state.engineDepth + " ply";
+function currentAnalysisConfig() {
+  return { profile: "quick", depth: QUICK_ANALYSIS_DEPTH, maxLoss: state.maxLoss, engine: engine.profile };
+}
+
+function evaluationSourceLabel(result) {
+  return result?.source === "lichess-cloud-eval" ? "Lichess Cloud Eval" : "Stockfish 19 Full";
 }
 
 function toggleAnalysisPause() {
@@ -271,19 +218,12 @@ function toggleAnalysisPause() {
   engine.stop();
   state.analysisController.stopManually();
   publishFinalResult("manual-stop");
-  state.engineStatus = state.finalResult
-    ? (state.finalResult.partial ? "Частичный результат · остановлено на глубине " : "Готово · достигнута целевая глубина ") +
-      state.finalResult.objectiveDepth + "/" + state.engineDepth + " ply · " + engineName()
-    : "Остановлено · валидная линия Stockfish ещё не опубликована · " + engineName();
+  state.engineStatus = "Остановлено";
   renderEngineViews();
 }
 
 function engineName() {
   return "Stockfish 19 Full";
-}
-
-function candidateCountForProfile() {
-  return 10;
 }
 
 function createNode(fen, parent = null, move = null) {
@@ -359,13 +299,8 @@ function arrowSvgContent() {
       '" y2="' + (point.y2 - dy / length * trimEnd + oy) + '" marker-end="url(#' + marker + ')" />'
     );
   };
-  const isCloudPreview = state.modal !== "editor" && state.cloudEvalEnabled &&
-    state.cloudEvalPreview?.status === "hit" && state.cloudEvalPreview.positionId === (() => {
-      try { return canonicalPositionId(currentFen()); } catch { return null; }
-    })();
-  const cloudLines = isCloudPreview ? state.cloudEvalPreview.lines : [];
-  const best = result?.best || cloudLines[0];
-  const second = result?.second || cloudLines[1];
+  const best = result?.best;
+  const second = result?.second;
   const creative = result?.creative;
   if (state.arrowVisibility.best && best?.uci) {
     add(best, result?.best ? "arrow-best" : "arrow-best arrow-cloud-preview", "arrow-blue");
@@ -508,7 +443,7 @@ function secondRecommendationMarkup() {
   if (!result?.second?.uci) return "";
   return '<div class="recommendation-item second-item"><span class="recommendation-label"><span class="legend-dot gray-dot"></span>Второй ход</span>' +
     '<strong class="recommendation-move">' + escapeHtml(moveSan(analysisFen(), result.second.uci)) + "</strong>" +
-    '<span class="recommendation-eval">' + escapeHtml(formatEvaluation(result.second, new Chess(analysisFen()).turn())) + " · Stockfish</span></div>";
+    '<span class="recommendation-eval">' + escapeHtml(formatEvaluation(result.second, new Chess(analysisFen()).turn())) + " · " + evaluationSourceLabel(result) + "</span></div>";
 }
 
 function creativeRecommendationMarkup() {
@@ -525,7 +460,7 @@ function creativeRecommendationMarkup() {
     "Творческий ход</span>" +
     '<strong class="recommendation-move">' + escapeHtml(move) + "</strong>" +
     '<span class="recommendation-eval">' + escapeHtml(formatEvaluation(candidate, sideToMove)) +
-    (continuation ? " · " + escapeHtml(continuation) : "") + "</span></div>";
+    " · " + evaluationSourceLabel(result) + (continuation ? " · " + escapeHtml(continuation) : "") + "</span></div>";
 }
 
 function cloudEvalMarkup() {
@@ -534,29 +469,26 @@ function cloudEvalMarkup() {
   try { positionId = canonicalPositionId(currentFen()); } catch { return ""; }
   const preview = state.cloudEvalPreview?.positionId === positionId ? state.cloudEvalPreview : null;
   let content = '<p class="cloud-preview-message">Проверяем кэш Lichess…</p>';
-  if (preview?.status === "miss") content = '<p class="cloud-preview-message">Для этой позиции сохранённой оценки в кэше нет.</p>';
+  const finalizedFromCloud = state.finalResult?.source === "lichess-cloud-eval" && state.finalResult.positionId === positionId;
+  const finalizedLocally = state.finalResult?.source === "stockfish" && state.finalResult.positionId === positionId;
+  if (finalizedFromCloud) content = '<p class="cloud-preview-message">Полный безопасный кэш использован; локальный поиск не запускался.</p>';
+  else if (finalizedLocally && preview?.status === "hit") content = '<p class="cloud-preview-message">Кэш не подошёл для полного набора; показан результат Stockfish.</p>';
+  else if (preview?.status === "miss") content = '<p class="cloud-preview-message">Для этой позиции сохранённой оценки в кэше нет.</p>';
   else if (preview?.status === "rate-limited") content = '<p class="cloud-preview-message">Кэш временно ограничил запросы. Локальный анализ продолжается.</p>' +
     '<button class="subtle-button cloud-retry-button" data-action="retry-cloud-eval">Повторить после паузы</button>';
   else if (preview?.status === "unavailable") content = '<p class="cloud-preview-message">Кэш сейчас недоступен. Локальный анализ продолжается.</p>' +
     '<button class="subtle-button cloud-retry-button" data-action="retry-cloud-eval">Повторить запрос</button>';
-  else if (preview?.status === "hit") {
-    content = '<div class="cloud-preview-lines">' + preview.lines.map((line, index) => {
-      const continuation = line.moves.slice(1, 5).join(" ");
-      return '<div class="cloud-preview-line"><span>' + (index + 1) + '</span><strong>' + escapeHtml(line.moves[0]) +
-        '</strong><span>' + escapeHtml(formatCloudEvaluation(line)) + '</span>' +
-        (continuation ? '<small>' + escapeHtml(continuation) + '</small>' : "") + "</div>";
-    }).join("") + '</div><p class="cloud-preview-meta">Глубина кэша: ' + preview.depth + ' ply</p>';
-  }
-  return '<section class="cloud-preview" aria-label="Предварительная оценка из кэша Lichess"><div class="cloud-preview-heading">' +
-    '<strong>Кэш Lichess · предварительно</strong><span>Внешние данные, не рекомендации</span></div>' + content +
-    '<small class="cloud-preview-note">Полупрозрачные сплошные синие и серые стрелки — предварительный кэш. Stockfish заменит каждую своей линией. Оценка в карточке Lichess дана с точки зрения белых; шкала показывает Stockfish или ожидание его анализа. Фиолетовый ход выбирается только локально.</small></section>';
+  else if (preview?.status === "hit") content = '<p class="cloud-preview-message">В кэше есть линии, проверяем полный набор и правило безопасности.</p>';
+  return '<section class="cloud-preview" aria-label="Кэш Lichess"><div class="cloud-preview-heading">' +
+    '<strong>Кэш Lichess</strong><span>Используется только полный безопасный набор</span></div>' + content +
+    '<small class="cloud-preview-note">Кэш может заменить локальный поиск только при трёх валидных легальных линиях и выполнении того же правила оценки/WDL. В противном случае используется Stockfish Full.</small></section>';
 }
 
 function requestCloudPreview(fen, positionId, { retry = false } = {}) {
   if (!state.cloudEvalEnabled) {
     state.cloudEvalPreview = null;
     renderEngineViews();
-    return;
+    return Promise.resolve(Object.freeze({ status: "disabled" }));
   }
   state.cloudEvalPreview = { positionId, status: "loading" };
   updateCloudEvalSlot();
@@ -565,13 +497,14 @@ function requestCloudPreview(fen, positionId, { retry = false } = {}) {
     try { return canonicalPositionId(currentFen()) === positionId; } catch { return false; }
   };
   const request = retry ? lichessCloudEval.retry.bind(lichessCloudEval) : lichessCloudEval.request.bind(lichessCloudEval);
-  void request(fen, { isCurrent }).then((result) => {
-    if (!state.cloudEvalEnabled) return;
+  return request(fen, { isCurrent }).then((result) => {
+    if (!state.cloudEvalEnabled) return Object.freeze({ status: "disabled" });
     let activePositionId;
-    try { activePositionId = canonicalPositionId(currentFen()); } catch { return; }
-    if (activePositionId !== positionId) return;
+    try { activePositionId = canonicalPositionId(currentFen()); } catch { return Object.freeze({ status: "stale" }); }
+    if (activePositionId !== positionId) return Object.freeze({ status: "stale" });
     state.cloudEvalPreview = { ...result, positionId };
     renderEngineViews();
+    return result;
   });
 }
 
@@ -587,23 +520,13 @@ function engineWaitingMarkup() {
   if (result || state.analysisPaused || state.backgroundPaused ||
       /ошиб|не поддерж|^(Мат|Пат|Ничья|Можно заявить)/i.test(state.engineStatus)) return "";
   const loading = /загрузка/i.test(state.engineStatus);
-  const loaded = /загружен/i.test(state.engineStatus);
   return '<div class="engine-waiting" role="status" aria-live="polite"><span class="engine-wait-spinner" aria-hidden="true"></span>' +
-    '<span><strong>' + (loading ? "Загружается Stockfish 19 Full" : loaded ? "Stockfish 19 Full готовит первый поиск" : "Stockfish 19 Full считает первые линии") + '</strong>' +
-    '<small>' + (loading
-      ? "При первом запуске загрузка движка может занять время."
-      : loaded
-        ? "Движок загружен; рекомендации появятся после первой валидной MultiPV-линии. Цель поиска — 40 ply."
-        : "Стрелки появятся после первых валидных MultiPV-линий; поиск идёт до цели 40 ply.") +
-    "</small></span></div>";
+    '<strong>' + (loading ? "Загружается Stockfish 19 Full" : "Считаем позицию…") + "</strong></div>";
 }
 
 function renderEngineViews() {
   const result = displayResult();
   applyDisplayedSnapshot(result);
-  const searchStatus = rootElement.querySelector("#analysis-status");
-  if (searchStatus) searchStatus.textContent = analysisStatusText();
-  searchStatus?.classList.toggle("error-state", /не удалось/i.test(searchStatus.textContent || ""));
 
   let game;
   try { game = new Chess(analysisFen()); } catch { game = currentGame(); }
@@ -618,23 +541,17 @@ function renderEngineViews() {
   const evalBar = rootElement.querySelector(".evaluation-bar");
   if (evalBar) {
     evalBar.classList.toggle("eval-pending", !result);
-    evalBar.setAttribute("aria-label", result ? "Оценка Stockfish" : "Идёт анализ Stockfish");
+    evalBar.setAttribute("aria-label", result ? "Оценка · " + evaluationSourceLabel(result) : "Ожидаем оценку");
   }
   const evalState = rootElement.querySelector("#eval-state");
-  if (evalState) evalState.textContent = result ? (state.finalResult ? "Итоговая оценка" : "Предварительно") : "Идёт анализ";
+  if (evalState) evalState.textContent = result
+    ? result.source === "lichess-cloud-eval" ? "Кэш Lichess" : "Итог Stockfish"
+    : "Ожидаем расчёт";
 
   const board = rootElement.querySelector(".editor-screen .board-grid") || rootElement.querySelector(".board-grid");
   if (board) {
     let overlay = board.querySelector(".arrow-overlay");
-    const previewPositionId = state.cloudEvalPreview?.positionId;
-    const hasCurrentCloudPreview = state.modal !== "editor" && state.cloudEvalEnabled &&
-      state.cloudEvalPreview?.status === "hit" && previewPositionId === (() => {
-        try { return canonicalPositionId(currentFen()); } catch { return null; }
-      })();
-    const hasCloudArrow = hasCurrentCloudPreview &&
-      (state.arrowVisibility.best && !result?.best?.uci && state.cloudEvalPreview.lines[0]?.uci ||
-      state.arrowVisibility.second && !result?.second?.uci && state.cloudEvalPreview.lines[1]?.uci);
-    const hasVisibleArrow = hasCloudArrow || result && ((state.arrowVisibility.best && result.best?.uci) ||
+    const hasVisibleArrow = result && ((state.arrowVisibility.best && result.best?.uci) ||
       (state.arrowVisibility.second && result.second?.uci) ||
       (state.arrowVisibility.creative && result.creative?.uci));
     const editing = state.modal === "editor" && state.editor;
@@ -649,7 +566,7 @@ function renderEngineViews() {
   const bestMove = rootElement.querySelector("#best-move");
   if (bestMove) bestMove.textContent = result?.best?.uci ? moveSan(analysisFen(), result.best.uci) : "—";
   const bestEval = rootElement.querySelector("#best-eval");
-  if (bestEval) bestEval.textContent = (result ? formatEvaluation(result.best, game.turn()) : "—") + " · Stockfish";
+  if (bestEval) bestEval.textContent = (result ? formatEvaluation(result.best, game.turn()) : "—") + " · " + evaluationSourceLabel(result);
   const secondSlot = rootElement.querySelector("#second-slot");
   if (secondSlot) secondSlot.innerHTML = secondRecommendationMarkup();
   const engineWaitSlot = rootElement.querySelector("#engine-wait-slot");
@@ -735,11 +652,11 @@ function settingsMarkup() {
   return '<div class="modal-backdrop" data-dismiss="true"><section class="modal settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">' +
     '<div class="modal-heading"><div><p class="eyebrow">ДВИЖОК</p><h2 id="settings-title">Настройки анализа</h2></div>' +
     '<button class="icon-button" data-action="close-modal" aria-label="Закрыть">×</button></div>' +
-    '<div class="setting-row"><div><strong>Stockfish Full</strong><span>Целевая глубина 40 ply</span></div></div>' +
-    '<p class="field-hint">Прогресс отображается во время единого полного анализа позиции.</p>' +
+    '<div class="setting-row"><div><strong>Stockfish 19 Full</strong><span>Один расчёт · глубина 5 ply · MultiPV до 10</span></div></div>' +
+    '<p class="field-hint">Результаты публикуются один раз после полного согласованного снимка.</p>' +
     '<div class="tool-section cloud-setting"><label class="check-option"><input id="cloud-eval-enabled" type="checkbox"' +
       (state.cloudEvalEnabled ? " checked" : "") + '><span>Необязательный кэш Lichess Cloud Eval</span></label>' +
-      '<p class="field-hint">При включении FEN отправляется в публичный API один раз за позицию. Кэш может показать полупрозрачные сплошные предварительные синие и серые стрелки; локальный Stockfish заменяет каждую своей линией. Оценка в карточке Lichess дана с точки зрения белых; шкала и число рядом с ней берутся только из Stockfish или показывают ожидание анализа. В браузерной PWA нельзя задать User-Agent через fetch, поэтому Lichess может ограничить запрос; локальный Stockfish работает независимо. Android и Electron добавляют идентификатор repsachess.</p></div>' +
+      '<p class="field-hint">По умолчанию отключено. При включении FEN отправляется в публичный API один раз на позицию. Только полный набор из трёх валидных легальных линий с безопасной третьей альтернативой заменяет локальный расчёт. Иначе выполняется один локальный поиск Stockfish Full на глубине 5 ply. В браузерной PWA нельзя задать User-Agent через fetch, поэтому Lichess может ограничить запрос. Черновики редактора не отправляются.</p></div>' +
     '<div class="setting-row"><div><strong>Допустимая потеря</strong><span>Максимальная разница от лучшего хода</span></div>' +
     '<output id="loss-value">' + (state.maxLoss / 100).toFixed(2) + "</output></div>" +
     '<input id="loss-control" type="range" min="0" max="50" step="5" value="' + state.maxLoss + '">' +
@@ -836,8 +753,7 @@ function render() {
     "</div></header>",
     '<section class="page-heading"><div><p class="eyebrow">repsachess · АНАЛИЗ</p><h1>Шахматный анализ</h1></div>',
     '<div class="session-chip"><span class="session-icon">◈</span><span>Позиция этого сеанса</span></div></section>',
-    '<section class="workspace"><div class="board-column"><div class="board-toolbar"><div class="turn-indicator"><span class="turn-dot ' + (sideToMove === "w" ? "white-turn" : "black-turn") + '"></span><span>' + turn + '</span></div>',
-    '<div class="analysis-status" id="analysis-status">' + escapeHtml(analysisStatusText()) + "</div></div>",
+    '<section class="workspace"><div class="board-column"><div class="board-toolbar"><div class="turn-indicator"><span class="turn-dot ' + (sideToMove === "w" ? "white-turn" : "black-turn") + '"></span><span>' + turn + '</span></div></div>',
     '<div class="board-and-eval"><div class="board-frame">' + boardMarkup(game) + '</div><div class="evaluation-column' + (state.flipped ? " board-flipped" : "") + '"><span class="eval-value" id="eval-value">' + escapeHtml(evalText) + '</span><span class="eval-state" id="eval-state">' + (result ? state.finalResult ? "Итог" : "Предварительно" : "Идёт анализ") + '</span>',
     '<div class="evaluation-bar' + (result ? "" : " eval-pending") + '" aria-label="' + (result ? "Оценка Stockfish" : "Идёт анализ Stockfish") + '"><div class="eval-white-fill eval-from-' + evaluationBarAnchor(state.flipped) + '" style="height:' + height + '%"></div><div class="eval-center"></div></div>',
     '<span class="eval-side-label eval-white-label">БЕЛЫЕ</span><span class="eval-side-label eval-black-label">ЧЁРНЫЕ</span></div></div>',
@@ -853,7 +769,7 @@ function render() {
     '<aside class="analysis-column"><section class="recommendation-card"><div class="panel-heading"><div><p class="eyebrow">РЕКОМЕНДАЦИИ</p><h2>Подсказки</h2></div><button class="icon-button compact" data-action="open-settings" title="Настройки">⚙</button></div>',
     '<div class="recommendation-item best-item"><span class="recommendation-label"><span class="legend-dot blue-dot"></span>Лучший ход</span>',
     '<strong class="recommendation-move" id="best-move">' + escapeHtml(state.best ? moveSan(currentFen(), state.best.uci) : "—") + '</strong>',
-    '<span class="recommendation-eval" id="best-eval">' + escapeHtml(formatEvaluation(state.best, currentGame().turn())) + " · Stockfish</span></div>",
+    '<span class="recommendation-eval" id="best-eval">' + escapeHtml(formatEvaluation(state.best, currentGame().turn())) + " · " + evaluationSourceLabel(result) + "</span></div>",
     '<div id="engine-wait-slot">' + engineWaitingMarkup() + "</div>",
     '<div id="second-slot">' + secondRecommendationMarkup() + "</div>",
     '<div id="creative-slot">' + creativeRecommendationMarkup() + "</div>",
@@ -925,9 +841,6 @@ function outcomeStatus(outcome) {
 
 function analyzeCurrent() {
   const analysisId = ++state.analysisId;
-  clearTimeout(progressTimer);
-  progressTimer = null;
-  lastProgressRenderAt = 0;
   engine.stop();
   state.analysisPaused = false;
   state.backgroundPaused = false;
@@ -945,8 +858,6 @@ function analyzeCurrent() {
     state.finalResult = null;
     state.latestPublishedSnapshot = null;
     state.candidates = [];
-    state.analysisProgressDepth = 0;
-    state.currentSearchDepth = 0;
     state.best = null;
     state.second = null;
     state.creative = null;
@@ -965,23 +876,19 @@ function analyzeCurrent() {
   state.finalResult = null;
   const retainedSnapshot = state.latestPublishedSnapshot?.positionId === positionId && state.latestPublishedSnapshot.configKey === configKey
     ? state.latestPublishedSnapshot : null;
-  requestCloudPreview(fen, positionId);
   state.displayedDepthFloor = retainedSnapshot?.objectiveDepth || 0;
   applyDisplayedSnapshot(retainedSnapshot);
   state.objectiveBest = state.best;
   state.objectiveSecond = state.second;
-  state.analysisProgressDepth = state.latestPublishedSnapshot?.objectiveDepth || 0;
-  state.liveObjectiveDepth = 0;
-  state.currentSearchDepth = 0;
   state.analysisController = new AnalysisController({
     analysisId,
     fen,
     config,
-    targetDepth: state.engineDepth
+    targetDepth: QUICK_ANALYSIS_DEPTH
   });
   state.analysisController.setStatus("loading");
   const isCurrentAnalysis = () => {
-    if (state.analysisId !== analysisId) return false;
+    if (state.analysisId !== analysisId || state.analysisPaused || state.backgroundPaused) return false;
     try { return canonicalPositionId(currentFen()) === positionId; } catch { return false; }
   };
   const path = currentPath();
@@ -1002,11 +909,8 @@ function analyzeCurrent() {
     return;
   }
 
-  const isCheck = game.isCheck();
-  const claimNotice = outcome ? outcomeStatus(outcome) + " · " : "";
-  state.engineStatus = claimNotice + (isCheck ? "Шах · " : "") +
-    (state.latestPublishedSnapshot ? "Предварительный ход на глубине " + state.latestPublishedSnapshot.objectiveDepth + " ply · поиск 0/" + state.engineDepth
-      : "Stockfish начинает анализ · цель " + state.engineDepth + " ply") + " · " + engineName();
+  state.engineStatus = state.cloudEvalEnabled ? "Проверяем кэш позиции" : "Ожидаем расчёт Stockfish";
+  renderEngineViews();
   const fail = (message) => {
     if (!isCurrentAnalysis()) return;
     state.analysisController?.fail(message || "Stockfish не смог проанализировать позицию.");
@@ -1014,61 +918,58 @@ function analyzeCurrent() {
     renderEngineViews();
     showToast(message || "Stockfish не смог проанализировать позицию.");
   };
-  const runDeepCandidatePass = () => {
+  const runLocalCalculation = () => {
     if (!isCurrentAnalysis()) return;
-    const expectedPvs = Math.min(candidateCountForProfile(), game.moves().length || 1);
+    const expectedPvs = Math.min(10, game.moves().length || 1);
     markStartupOnce("search-start");
-    state.engineStatus = claimNotice + "Идёт поиск · глубина " + state.currentSearchDepth + "/" + state.engineDepth + " · " + engineName();
+    state.engineStatus = "Stockfish выполняет одноразовый расчёт";
     renderEngineViews();
     engine.requestAnalysis({
       fen,
       multipv: expectedPvs,
-      depth: state.engineDepth,
-      onUpdate: (lines) => {
-        if (!isCurrentAnalysis()) return;
-        const depth = Number(lines[0]?.depth);
-        if (depth > 0) {
-          const ranks = new Set(lines.filter((line) => Number(line.depth) === depth).map((line) => Number(line.multipv)));
-          if (ranks.has(1)) markStartupOnce("first-valid-line");
-          if (ranks.has(1) && ranks.has(2) && ranks.has(3)) markStartupOnce("first-valid-pv-1-to-3");
-        }
-        const hadPositionSnapshot = state.latestPublishedSnapshot?.positionId === positionId;
-        const hadCreativeRecommendation = Boolean(state.latestPublishedSnapshot?.creative);
-        const accepted = acceptProgressSnapshot(lines, fen, expectedPvs, analysisId);
-        const hasCreativeRecommendation = Boolean(state.latestPublishedSnapshot?.creative);
-        if (accepted && hasCreativeRecommendation) markStartupOnce("first-safe-three-recommendations");
-        const previousDepth = state.currentSearchDepth;
-        const reportedDepth = Math.max(0, ...lines.map((line) => Number(line.depth) || 0));
-        state.analysisController?.reportObjectiveProgress(reportedDepth);
-        state.currentSearchDepth = Math.max(state.currentSearchDepth, reportedDepth);
-        if (accepted || state.currentSearchDepth > previousDepth) {
-          const snapshotDepth = state.latestPublishedSnapshot?.objectiveDepth;
-          state.engineStatus = snapshotDepth
-            ? claimNotice + "Предварительный вариант · " + snapshotDepth + " ply · поиск " + state.currentSearchDepth + "/" + state.engineDepth + " · " + engineName()
-            : claimNotice + "Stockfish начинает анализ · поиск " + state.currentSearchDepth + "/" + state.engineDepth + " · " + engineName();
-          renderProgressViews(accepted && (!hadPositionSnapshot || (!hadCreativeRecommendation && hasCreativeRecommendation)));
-        }
-      },
+      depth: QUICK_ANALYSIS_DEPTH,
+      // Intermediate UCI updates are deliberately not published in the one-shot mode.
+      onUpdate: () => {},
       onComplete: (lines) => {
         if (!isCurrentAnalysis()) return;
-        markStartupOnce("analysis-complete");
-        clearTimeout(progressTimer);
-        progressTimer = null;
         if (!acceptCandidateSnapshot(lines, fen, expectedPvs, analysisId) || !publishFinalResult()) {
-          const reached = state.analysisController?.objectiveDepth || 0;
-          state.analysisController?.fail("Полный MultiPV на целевой глубине 40 ply не подтверждён (получено " + reached + ").");
-          state.engineStatus = claimNotice + "Итог не подтверждён · сохранена последняя опубликованная линия";
+          state.analysisController?.fail("Stockfish не вернул полный согласованный MultiPV-снимок на глубине 5 ply.");
+          state.engineStatus = "Ошибка Stockfish";
           renderEngineViews();
+          showToast("Не удалось подтвердить полный расчёт на глубине 5 ply.");
           return;
         }
-        state.engineStatus = claimNotice + (isCheck ? "Шах · глубина " : "Готово · глубина ") +
-          state.finalResult.objectiveDepth + " · " + engineName();
+        state.engineStatus = "Одноразовый расчёт завершён";
         renderEngineViews();
+        markStartupOnce("analysis-complete");
+        if (state.finalResult?.creative) {
+          markStartupOnce("first-safe-three-recommendations");
+          markStartupOnce("first-visible-safe-three-arrows");
+        }
       },
       onError: fail
     });
   };
-  runDeepCandidatePass();
+  if (!state.cloudEvalEnabled) {
+    runLocalCalculation();
+    return;
+  }
+  void requestCloudPreview(fen, positionId).then((cloudResult) => {
+    if (!isCurrentAnalysis()) return;
+    if (acceptCloudResult(cloudResult, fen, positionId, analysisId, config)) {
+      state.engineStatus = "Результат получен из кэша Lichess";
+      renderEngineViews();
+      markStartupOnce("analysis-complete");
+      if (state.finalResult?.creative) {
+        markStartupOnce("first-safe-three-recommendations");
+        markStartupOnce("first-visible-safe-three-arrows");
+      }
+      return;
+    }
+    runLocalCalculation();
+  }).catch(() => {
+    if (isCurrentAnalysis()) runLocalCalculation();
+  });
 }
 
 function showToast(message) {
@@ -1158,7 +1059,7 @@ function scheduleEditorPreview(delay = 280) {
     renderEngineViews();
     return;
   }
-  const config = { profile: state.engineProfile, depth: state.engineDepth, maxLoss: state.maxLoss, engine: engine.profile };
+  const config = { profile: "quick", depth: QUICK_ANALYSIS_DEPTH, maxLoss: state.maxLoss, engine: engine.profile };
   const configKey = JSON.stringify(config);
   if (state.finalResult?.positionId === positionId && state.finalResult.configKey === configKey) {
     editor.error = "";
@@ -1178,13 +1079,11 @@ function scheduleEditorPreview(delay = 280) {
     analysisId,
     fen,
     config,
-    targetDepth: state.engineDepth
+    targetDepth: QUICK_ANALYSIS_DEPTH
   });
   state.analysisController.setStatus("loading");
   state.finalResult = null;
   applyDisplayedSnapshot(retainedSnapshot);
-  state.liveObjectiveDepth = 0;
-  state.currentSearchDepth = 0;
   const outcome = getPositionOutcome(new Chess(fen));
   if (outcome && outcome.type !== "claimable-draw") {
     state.latestPublishedSnapshot = null;
@@ -1215,38 +1114,22 @@ function scheduleEditorPreview(delay = 280) {
       renderEngineViews();
       showToast(message || "Stockfish не смог проанализировать позицию.");
     };
-    activeEditor.status = "Основной анализ · целевая глубина " + state.engineDepth;
-    const candidatePvs = Math.min(candidateCountForProfile(), legalMoveCount(fen) || 1);
+    activeEditor.status = "Считаем Stockfish…";
+    const candidatePvs = Math.min(10, legalMoveCount(fen) || 1);
     engine.requestAnalysis({
       fen,
       multipv: candidatePvs,
-      depth: state.engineDepth,
-      onUpdate: (lines) => {
-        if (!isCurrent()) return;
-        const accepted = acceptProgressSnapshot(lines, fen, candidatePvs, analysisId);
-        const previousDepth = state.currentSearchDepth;
-        const reportedDepth = Math.max(0, ...lines.map((line) => Number(line.depth) || 0));
-        state.analysisController?.reportObjectiveProgress(reportedDepth);
-        state.currentSearchDepth = Math.max(state.currentSearchDepth, reportedDepth);
-        if (accepted || state.currentSearchDepth > previousDepth) {
-          activeEditor.status = state.latestPublishedSnapshot
-            ? "Предварительный вариант · " + state.latestPublishedSnapshot.objectiveDepth + " ply · поиск " + state.currentSearchDepth + "/" + state.engineDepth
-            : "Stockfish начинает анализ · поиск " + state.currentSearchDepth + "/" + state.engineDepth;
-          state.engineStatus = activeEditor.status;
-          renderEngineViews();
-        }
-      },
+      depth: QUICK_ANALYSIS_DEPTH,
+      onUpdate: () => {},
       onComplete: (lines) => {
         if (!isCurrent()) return;
         if (!acceptCandidateSnapshot(lines, fen, candidatePvs, analysisId) || !publishFinalResult()) {
-          state.analysisController?.fail("Полный MultiPV на целевой глубине 40 ply не подтверждён.");
-          activeEditor.status = "Итог не подтверждён · сохранена последняя опубликованная линия";
+          state.analysisController?.fail("Stockfish не вернул полный согласованный MultiPV-снимок на глубине 5 ply.");
+          activeEditor.status = "Ошибка расчёта Stockfish";
           renderEngineViews();
           return;
         }
-        activeEditor.status = state.finalResult.partial
-        ? "Частичные линии Stockfish · " + state.finalResult.objectiveDepth + " ply"
-          : "Готово · объективная глубина " + state.finalResult.objectiveDepth + " ply";
+        activeEditor.status = "Готово · Stockfish";
         renderEngineViews();
       },
       onError
@@ -1474,8 +1357,6 @@ function handleAction(action) {
   if (action === "apply-settings") {
     const previousConfig = JSON.stringify(currentAnalysisConfig());
     const previousCloudEnabled = state.cloudEvalEnabled;
-    state.engineProfile = document.querySelector("#engine-profile")?.value || state.engineProfile;
-    state.engineDepth = Number(document.querySelector("#depth-control")?.value || state.engineDepth);
     state.maxLoss = Number(document.querySelector("#loss-control")?.value || state.maxLoss);
     state.cloudEvalEnabled = Boolean(document.querySelector("#cloud-eval-enabled")?.checked);
     try { localStorage.setItem("repsachess.cloudEval.enabled", String(state.cloudEvalEnabled)); } catch { /* optional preference */ }

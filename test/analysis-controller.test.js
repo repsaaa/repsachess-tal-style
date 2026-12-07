@@ -215,3 +215,28 @@ test("analysis identity includes canonical position and engine configuration", (
   assert.equal(controller.matches({ fen, config: { profile: "fast", depth: 40 } }), false);
   assert.equal(controller.matches({ fen: fen.replace(" 0 1", " 0 7"), config: { profile: "balanced", depth: 40 } }), true);
 });
+
+test("one-shot depth-five controller publishes one complete snapshot and freezes it", () => {
+  const controller = new AnalysisController({ fen, config: { profile: "quick", depth: 5, maxLoss: 50 }, targetDepth: 5 });
+  assert.equal(controller.acceptObjectiveSnapshot(linesAt(5), 4), true);
+  const final = controller.publishFinal();
+  assert.equal(final.objectiveDepth, 5);
+  assert.equal(final.targetReached, true);
+  assert.equal(final.source, "stockfish");
+  assert.equal(controller.acceptProgressLines(linesAt(6), 4), null, "later updates cannot alter the published result");
+  assert.equal(controller.publishFinal(), false);
+  assert.equal(controller.finalResult, final);
+});
+
+test("cloud cache can finalize a validated complete set without waiting for local target depth", () => {
+  const controller = new AnalysisController({ fen, config: { profile: "quick", depth: 5, maxLoss: 50 }, targetDepth: 5 });
+  assert.equal(controller.acceptObjectiveSnapshot(linesAt(2), 4), true);
+  assert.equal(controller.publishFinal(), false, "local result cannot publish below target depth");
+  const cachedController = new AnalysisController({ fen, config: { profile: "quick", depth: 5, maxLoss: 50 }, targetDepth: 5 });
+  assert.equal(cachedController.acceptObjectiveSnapshot(linesAt(2).slice(0, 3), 3), true);
+  const final = cachedController.publishFinal({ reason: "cloud-cache" });
+  assert.equal(final.objectiveDepth, 2);
+  assert.equal(final.source, "lichess-cloud-eval");
+  assert.equal(final.targetReached, false, "a Cloud result does not claim the local depth-five target was run");
+  assert.equal(final.creative?.uci, "g1f3");
+});

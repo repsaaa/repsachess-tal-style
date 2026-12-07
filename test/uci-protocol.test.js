@@ -75,6 +75,34 @@ test("UCI chooses the latest complete same-depth MultiPV snapshot", () => {
   }
 });
 
+test("fixed depth-five search publishes only after one complete same-depth MultiPV and then stops", () => {
+  const runtime = installWorker();
+  const engine = new UciEngine("stockfish.js");
+  let finalLines = null;
+  let partialCalls = 0;
+  try {
+    engine.requestAnalysis({ fen: START, multipv: 3, depth: 5,
+      onUpdate: () => { partialCalls += 1; }, onComplete: (lines) => { finalLines = lines; } });
+    const worker = runtime.workers[0];
+    ready(engine, worker);
+    assert.ok(worker.commands.includes("go depth 5"));
+    worker.emit("info depth 5 multipv 1 score cp 40 pv e2e4 e7e5");
+    worker.emit("info depth 5 multipv 2 score cp 35 pv d2d4 d7d5");
+    assert.equal(finalLines, null, "partial rows do not complete the one-shot result");
+    worker.emit("info depth 5 multipv 3 score cp 30 pv g1f3 d7d5");
+    worker.emit("bestmove e2e4");
+    assert.equal(partialCalls, 3, "UCI may stream internal rows to the caller");
+    assert.deepEqual(finalLines.map((line) => [line.depth, line.multipv]), [[5, 1], [5, 2], [5, 3]]);
+    assert.equal(engine.active, null, "bestmove ends the only search");
+    worker.emit("info depth 6 multipv 1 score cp -200 pv d2d4 d7d5");
+    assert.equal(finalLines[0].depth, 5, "late engine output cannot change the completed snapshot");
+    assert.equal(worker.commands.filter((command) => command.startsWith("go depth ")).length, 1);
+  } finally {
+    engine.terminate();
+    runtime.restore();
+  }
+});
+
 test("UCI handles a terminal position without an infinite analysis mode", () => {
   const runtime = installWorker();
   const engine = new UciEngine("stockfish.js");

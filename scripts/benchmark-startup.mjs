@@ -90,11 +90,11 @@ try {
     await page.goto("http://127.0.0.1:" + server.httpServer.address().port + basePath, { waitUntil: "domcontentloaded" });
   }
 
-  const sawThreeInInitialWait = await page.waitForFunction(() =>
-    performance.getEntriesByName("repsachess:first-visible-safe-three-arrows").length > 0,
+  const sawResultInInitialWait = await page.waitForFunction(() =>
+    performance.getEntriesByName("repsachess:analysis-complete").length > 0,
   null, { timeout: 3000 }).then(() => true).catch(() => false);
-  const sawThreeEventually = sawThreeInInitialWait || await page.waitForFunction(() =>
-    performance.getEntriesByName("repsachess:first-visible-safe-three-arrows").length > 0,
+  const sawResultEventually = sawResultInInitialWait || await page.waitForFunction(() =>
+    performance.getEntriesByName("repsachess:analysis-complete").length > 0,
   null, { timeout: waitMs }).then(() => true).catch(() => false);
 
   const report = await page.evaluate(() => {
@@ -114,19 +114,19 @@ try {
       firstPv123Ms: Math.round(mark("first-valid-pv-1-to-3") ?? NaN),
       firstSafeThreeRecommendationsMs: Math.round(mark("first-safe-three-recommendations") ?? NaN),
       firstVisibleSafeThreeArrowsMs: mark("first-visible-safe-three-arrows"),
-      analysisCompleteMs: Math.round(mark("analysis-complete") ?? NaN),
+      analysisCompleteMs: mark("analysis-complete"),
       wasm,
       workerOptions: window.__repsachessBench?.options || null,
       go: window.__repsachessBench?.go || null,
-      status: document.querySelector("#analysis-status")?.textContent || "",
+      status: document.querySelector("#eval-state")?.textContent || "",
       best: document.querySelector("#best-move")?.textContent || "",
       second: document.querySelector("#second-slot")?.textContent || "",
       creative: document.querySelector("#creative-slot")?.textContent || "",
       arrows: document.querySelectorAll(".move-arrow.arrow-best, .move-arrow.arrow-second, .move-arrow.arrow-creative").length
     };
   });
-  const firstThreeWithin3s = report.firstVisibleSafeThreeArrowsMs !== null && report.firstVisibleSafeThreeArrowsMs <= 3000;
-  console.log(JSON.stringify({ mode: electronMode ? "Electron app" : pagesMode ? "PWA Pages-path preview" : "PWA root preview", firstThreeWithin3s, firstThreeEventually: sawThreeEventually, wasmRequests, ...report }, null, 2));
+  const firstResultWithin3s = report.analysisCompleteMs !== null && report.analysisCompleteMs <= 3000;
+  console.log(JSON.stringify({ mode: electronMode ? "Electron app" : pagesMode ? "PWA Pages-path preview" : "PWA root preview", firstResultWithin3s, resultObserved: sawResultEventually, wasmRequests, ...report }, null, 2));
 } finally {
   await browser?.close();
   await electronApp?.close();
