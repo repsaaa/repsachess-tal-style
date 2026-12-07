@@ -1,4 +1,4 @@
-import { canonicalPositionId, isCompleteMultiPvSnapshot, selectStockfishAlternative } from "./core.js";
+import { canonicalPositionId, classifyStockfishIdea, isCompleteMultiPvSnapshot, isValidStockfishLine, selectStockfishAlternative } from "./core.js";
 
 const COMPLETE_STATES = new Set(["completed", "manual-stop", "error"]);
 let nextAnalysisId = 0;
@@ -22,6 +22,10 @@ export class AnalysisController {
     this.objectiveDepth = 0;
     this.objectiveSnapshot = null;
     this.objectiveExpectedPvs = 0;
+    this.progressDepth = 0;
+    this.progressLines = new Map();
+    this.progressSnapshot = null;
+    this.publishedSnapshot = null;
     this.finalResult = null;
     this.error = null;
     this.manuallyStopped = false;
@@ -55,8 +59,8 @@ export class AnalysisController {
     if (COMPLETE_STATES.has(this.status) || this.finalResult ||
         !isCompleteMultiPvSnapshot(lines, expectedPvs, this.positionId, this.fen)) return false;
     const depth = lines[0].depth;
-    if (depth < this.objectiveDepth) return false;
-    if (depth === this.objectiveDepth && expectedPvs < this.objectiveExpectedPvs) return false;
+    if (depth < this.progressDepth || depth < this.objectiveDepth ||
+        (this.objectiveSnapshot && depth <= this.objectiveDepth)) return false;
     this.objectiveSnapshot = Object.freeze(lines.map((line) => Object.freeze({
       ...line,
       fen: this.fen,
@@ -65,38 +69,117 @@ export class AnalysisController {
     this.objectiveDepth = depth;
     this.objectiveExpectedPvs = expectedPvs;
     this.objectiveCurrentDepth = Math.max(this.objectiveCurrentDepth, depth);
+    this.progressDepth = Math.max(this.progressDepth, depth);
+    this.progressLines = new Map(lines.map((line) => [line.multipv, Object.freeze({ ...line, fen: this.fen, positionId: this.positionId })]));
+    this.progressSnapshot = this.objectiveSnapshot;
+    this.publishedSnapshot = this.progressSnapshot;
     this.status = "objective-analysis";
     return true;
   }
 
-  publishFinal({ reason = "target-reached" } = {}) {
-    if (this.finalResult || !this.objectiveSnapshot?.length || this.status === "completed" || this.status === "error") return false;
-    const partial = reason === "manual-stop" && this.manuallyStopped && this.objectiveDepth < this.targetDepth;
-    if (this.objectiveDepth < this.targetDepth && !partial) return false;
-    if (!isCompleteMultiPvSnapshot(this.objectiveSnapshot, this.objectiveExpectedPvs, this.positionId, this.fen)) return false;
-    const best = this.objectiveSnapshot[0];
-    const second = this.objectiveSnapshot[1] || null;
-    const creative = selectStockfishAlternative(this.objectiveSnapshot, {
-      expectedPvs: this.objectiveExpectedPvs,
+  acceptProgressLines(lines, expectedPvs) {
+    if (COMPLETE_STATES.has(this.status) || this.finalResult || !Array.isArray(lines) || !lines.length ||
+        !Number.isInteger(expectedPvs) || expectedPvs < 1) return null;
+    const depth = Number(lines[0]?.depth);
+    if (!Number.isInteger(depth) || depth < 1 || depth < this.progressDepth ||
+        lines.some((line) => Number(line?.depth) !== depth)) return null;
+    const validLines = lines.filter((line) => line.multipv <= expectedPvs &&
+      isValidStockfishLine(this.fen, line, this.positionId));
+    if (depth > this.progressDepth && !validLines.some((line) => line.multipv === 1)) return null;
+    if (depth > this.progressDepth) {
+      this.progressDepth = depth;
+      this.progressLines = new Map();
+    }
+    for (const line of lines) {
+      if (!validLines.includes(line)) continue;
+      if (!this.progressLines.has(line.multipv)) this.progressLines.set(line.multipv, Object.freeze({
+        ...line,
+        fen: this.fen,
+        positionId: this.positionId
+      }));
+    }
+    const prefix = [];
+    for (let multipv = 1; multipv <= expectedPvs; multipv += 1) {
+      const line = this.progressLines.get(multipv);
+      if (!line) break;
+      prefix.push(line);
+    }
+    if (!prefix.length) return null;
+    this.progressSnapshot = Object.freeze(prefix);
+    this.objectiveCurrentDepth = Math.max(this.objectiveCurrentDepth, depth);
+    if (this.status === "waiting" || this.status === "loading") this.status = "objective-analysis";
+
+    const next = this.makeProgressProjection(prefix, depth, expectedPvs);
+    const previous = this.publishedSnapshot;
+    const newDepth = !previous || depth > previous.objectiveDepth;
+    const addedSecond = !previous?.second && Boolean(next.second);
+    const addedCreative = !previous?.creative && Boolean(next.creative);
+    if (!newDepth && !addedSecond && !addedCreative) return null;
+    this.publishedSnapshot = next;
+    return next;
+  }
+
+  makeProgressProjection(lines, depth, expectedPvs) {
+    const candidates = Object.freeze(lines.map((line) => Object.freeze({ ...line })));
+    const best = candidates[0] || null;
+    const second = candidates[1] || null;
+    const creative = selectStockfishAlternative(candidates, {
+      expectedPvs: candidates.length,
       positionId: this.positionId,
       fen: this.fen,
       maxLoss: Number.isFinite(Number(this.config.maxLoss)) ? Number(this.config.maxLoss) : 50
     });
+    return Object.freeze({
+      analysisId: this.analysisId,
+      positionId: this.positionId,
+      configKey: this.configKey,
+      expectedPvs,
+      objectiveDepth: depth,
+      best,
+      second,
+      creative: creative ? Object.freeze({ ...creative, idea: classifyStockfishIdea(this.fen, creative) }) : null,
+      candidates,
+      complete: false
+    });
+  }
+
+  publishFinal({ reason = "target-reached" } = {}) {
+    if (this.finalResult || this.status === "completed" || this.status === "error") return false;
+    const partial = reason === "manual-stop" && this.manuallyStopped && this.objectiveDepth < this.targetDepth;
+    const finalSnapshot = this.objectiveSnapshot;
+    if (partial) {
+      if (!this.progressSnapshot?.candidates?.length && !this.progressSnapshot?.length) return false;
+    } else if (this.objectiveDepth < this.targetDepth ||
+        !isCompleteMultiPvSnapshot(finalSnapshot, this.objectiveExpectedPvs, this.positionId, this.fen)) return false;
+    const candidates = partial
+      ? (this.progressSnapshot?.candidates || this.progressSnapshot || finalSnapshot)
+      : finalSnapshot;
+    const best = candidates[0];
+    const second = candidates[1] || null;
+    const safeAlternative = selectStockfishAlternative(candidates, {
+      expectedPvs: candidates.length,
+      positionId: this.positionId,
+      fen: this.fen,
+      maxLoss: Number.isFinite(Number(this.config.maxLoss)) ? Number(this.config.maxLoss) : 50
+    });
+    const creative = safeAlternative ? Object.freeze({ ...safeAlternative, idea: classifyStockfishIdea(this.fen, safeAlternative) }) : null;
+    const finalDepth = partial ? Number(candidates[0]?.depth || this.progressDepth) : this.objectiveDepth;
     this.finalResult = Object.freeze({
       analysisId: this.analysisId,
       positionId: this.positionId,
       configKey: this.configKey,
       targetDepth: this.targetDepth,
-      objectiveDepth: this.objectiveDepth,
+      objectiveDepth: finalDepth,
       best,
       second,
       creative,
-      candidates: this.objectiveSnapshot,
+      candidates,
       reason,
       partial,
-      targetReached: this.objectiveDepth >= this.targetDepth,
+      targetReached: finalDepth >= this.targetDepth,
       publishedAt: Date.now()
     });
+    this.publishedSnapshot = this.finalResult;
     this.status = partial ? "manual-stop" : "completed";
     return this.finalResult;
   }

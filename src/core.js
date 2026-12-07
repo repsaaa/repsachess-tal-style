@@ -85,13 +85,17 @@ function hasValidScore(line) {
   return line?.mate == null && isFiniteScore(line?.cp);
 }
 
-function isLegalSnapshotLine(positionFen, line) {
+export function isValidStockfishLine(positionFen, line, positionId = null) {
+  try {
   if (!hasValidScore(line) || line.bound != null || !/^[a-h][1-8][a-h][1-8][qrbn]?$/i.test(line.uci || "")) return false;
+  if (!Number.isInteger(Number(line.depth)) || Number(line.depth) < 1 ||
+      !Number.isInteger(Number(line.multipv)) || Number(line.multipv) < 1 || typeof line.pv !== "string") return false;
   if (line.wdl != null && (!Array.isArray(line.wdl) || line.wdl.length !== 3 ||
       line.wdl.some((value) => !Number.isFinite(Number(value)) || Number(value) < 0) ||
       line.wdl.reduce((total, value) => total + Number(value), 0) <= 0)) return false;
   if (positionFen) {
     const fenId = canonicalPositionId(positionFen);
+    if (positionId && positionId !== fenId) return false;
     if (line.fen && canonicalPositionId(line.fen) !== fenId) return false;
     if (line.positionId && line.positionId !== fenId) return false;
     const tokens = String(line.pv || "").trim().split(/\s+/).filter(Boolean);
@@ -108,6 +112,9 @@ function isLegalSnapshotLine(positionFen, line) {
     }
   }
   return true;
+  } catch {
+    return false;
+  }
 }
 
 export function isCompleteMultiPvSnapshot(lines, expectedPvs, positionId = null, positionFen = null) {
@@ -128,7 +135,7 @@ export function isCompleteMultiPvSnapshot(lines, expectedPvs, positionId = null,
       if (!snapshotId) snapshotId = lineId;
       snapshotFen ||= line.fen;
     }
-    return isLegalSnapshotLine(snapshotFen, line);
+    return isValidStockfishLine(snapshotFen, line, snapshotId);
   });
 }
 
@@ -206,6 +213,83 @@ export function selectStockfishAlternative(lines, { expectedPvs, positionId, fen
   const candidates = lines.slice(2).filter((line) => isCandidateSafe(baseline, line, maxLoss));
   const candidate = candidates[0];
   return candidate ? { ...candidate, loss: evaluationLoss(baseline, candidate) } : null;
+}
+
+const MATERIAL_VALUE = Object.freeze({ p: 1, n: 3, b: 3, r: 5, q: 9, k: 100 });
+
+function slidingAttacks(board, color) {
+  const rays = [];
+  const directions = {
+    b: [[1, 1], [1, -1], [-1, 1], [-1, -1]],
+    r: [[1, 0], [-1, 0], [0, 1], [0, -1]],
+    q: [[1, 1], [1, -1], [-1, 1], [-1, -1], [1, 0], [-1, 0], [0, 1], [0, -1]]
+  };
+  for (let row = 0; row < 8; row += 1) {
+    for (let file = 0; file < 8; file += 1) {
+      const piece = board[row][file];
+      if (!piece || piece.color !== color || !directions[piece.type]) continue;
+      for (const [dr, df] of directions[piece.type]) {
+        let r = row + dr;
+        let f = file + df;
+        while (r >= 0 && r < 8 && f >= 0 && f < 8) {
+          const target = board[r][f];
+          if (target) {
+            if (target.color !== color && (target.type === "k" || target.type === "q" || target.type === "r" || target.type === "b")) {
+              const square = (rank, col) => String.fromCharCode(97 + col) + String(8 - rank);
+              rays.push({ source: square(row, file), target: square(r, f), targetType: target.type });
+            }
+            break;
+          }
+          r += dr;
+          f += df;
+        }
+      }
+    }
+  }
+  return rays;
+}
+
+/** Explains a PV pattern; this never changes Stockfish's score or safety decision. */
+export function classifyStockfishIdea(fen, candidate) {
+  if (!fen || !candidate?.pv) return null;
+  try {
+    const game = new Chess(fen);
+    const color = game.turn();
+    const before = game.board();
+    const tokens = String(candidate.pv).trim().split(/\s+/).filter(Boolean);
+    if (tokens.length < 2) return null;
+    const first = game.move({ from: tokens[0].slice(0, 2), to: tokens[0].slice(2, 4), promotion: tokens[0][4]?.toLowerCase() });
+    if (!first) return null;
+    const movedPiece = game.get(first.to);
+    if (!movedPiece) return null;
+    const afterFirst = game.board();
+
+    // Conservative proof: the line explicitly accepts a moved piece and the
+    // exchange gives up more material than the first move won.
+    const reply = game.move({ from: tokens[1].slice(0, 2), to: tokens[1].slice(2, 4), promotion: tokens[1][4]?.toLowerCase() });
+    if (reply && reply.to === first.to && reply.captured &&
+        MATERIAL_VALUE[reply.captured] > (MATERIAL_VALUE[first.captured] || 0)) {
+      return { type: "sacrifice-in-pv", label: "Жертва в PV", plies: 2 };
+    }
+
+    if (first.captured || first.san.includes("+") || first.san.includes("#")) return null;
+    const beforeRays = new Set(slidingAttacks(before, color).map((ray) => ray.source + ":" + ray.target));
+    const opened = slidingAttacks(afterFirst, color).filter((ray) => !beforeRays.has(ray.source + ":" + ray.target));
+    if (!opened.length) return null;
+
+    for (let index = 2; index < tokens.length; index += 1) {
+      const token = tokens[index];
+      const move = game.move({ from: token.slice(0, 2), to: token.slice(2, 4), promotion: token[4]?.toLowerCase() });
+      if (!move) break;
+      if (move.color !== color || !move.captured) continue;
+      if (opened.some((ray) => ray.source === move.from && ray.target === move.to)) {
+        return { type: "preparatory-line", label: "Подготовка линии для взятия по PV", plies: index + 1 };
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 

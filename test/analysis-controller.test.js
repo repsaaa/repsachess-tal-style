@@ -16,6 +16,7 @@ function linesAt(depth, scores = [40, 35, 18, 12]) {
 test("keeps only complete monotonic objective MultiPV snapshots for one position", () => {
   const controller = new AnalysisController({ fen, config: { profile: "deep" }, targetDepth: 30 });
   assert.equal(controller.acceptObjectiveSnapshot(linesAt(8), 4), true);
+  assert.equal(controller.acceptObjectiveSnapshot(linesAt(8, [39, 34, 17, 11]), 4), false, "same depth cannot replace an accepted full snapshot");
   assert.equal(controller.objectiveDepth, 8);
   assert.equal(controller.acceptObjectiveSnapshot(linesAt(8).slice(0, 3), 4), false);
   assert.equal(controller.acceptObjectiveSnapshot(linesAt(2), 4), false);
@@ -23,6 +24,69 @@ test("keeps only complete monotonic objective MultiPV snapshots for one position
   assert.equal(controller.acceptObjectiveSnapshot(linesAt(10), 4), false);
   assert.equal(controller.objectiveDepth, 30);
   assert.deepEqual(controller.objectiveSnapshot.map((line) => line.depth), [30, 30, 30, 30]);
+});
+
+test("a complete snapshot cannot move behind an already published progress depth", () => {
+  const controller = new AnalysisController({ fen, targetDepth: 40 });
+  assert.ok(controller.acceptProgressLines(linesAt(30).slice(0, 1), 4));
+  assert.equal(controller.acceptObjectiveSnapshot(linesAt(20), 4), false);
+  assert.equal(controller.progressDepth, 30);
+  assert.equal(controller.objectiveDepth, 0);
+  assert.equal(controller.progressSnapshot[0].depth, 30);
+});
+
+test("publishes one frozen Stockfish line per depth stage and ignores repeated same-depth updates", () => {
+  const controller = new AnalysisController({ fen, config: { maxLoss: 50 }, targetDepth: 40 });
+  const first = controller.acceptProgressLines(linesAt(5).slice(0, 1), 4);
+  assert.equal(first.best.uci, "e2e4");
+  assert.equal(first.second, null);
+  assert.equal(first.creative, null);
+  assert.equal(first.candidates.length, 1);
+
+  const changedBest = linesAt(5, [3, 35, 18, 12])[0];
+  assert.equal(controller.acceptProgressLines([changedBest], 4), null, "repeated MPV 1 cannot rewrite a published line");
+  const second = controller.acceptProgressLines(linesAt(5).slice(0, 2), 4);
+  assert.equal(second.best.cp, 40);
+  assert.equal(second.second.uci, "d2d4");
+  assert.equal(second.creative, null);
+  const third = controller.acceptProgressLines(linesAt(5).slice(0, 3), 4);
+  assert.equal(third.creative.uci, "g1f3");
+  assert.equal(third.creative.multipv, 3);
+  assert.equal(controller.acceptProgressLines(linesAt(5, [3, 2, 1, 0]), 4), null, "later rows at this depth cannot change any published recommendation");
+  assert.equal(controller.publishedSnapshot.best.cp, 40);
+
+  const nextDepth = controller.acceptProgressLines(linesAt(6).slice(0, 1), 4);
+  assert.equal(nextDepth.objectiveDepth, 6);
+  assert.equal(nextDepth.best.uci, "e2e4");
+  assert.equal(nextDepth.second, null, "the prior depth's second move is never reused");
+  assert.equal(controller.acceptProgressLines(linesAt(4), 4), null, "lower depth is ignored");
+});
+
+test("progress ignores mixed-depth, foreign, illegal and bound-only lines", () => {
+  const controller = new AnalysisController({ fen, targetDepth: 40 });
+  assert.equal(controller.acceptProgressLines(linesAt(7).map((line, index) => index === 1 ? { ...line, depth: 6 } : line), 4), null);
+  assert.equal(controller.acceptProgressLines([{ ...linesAt(7)[0], positionId: "foreign" }], 4), null);
+  assert.equal(controller.acceptProgressLines([{ ...linesAt(7)[0], uci: "e2e5", pv: "e2e5" }], 4), null);
+  assert.equal(controller.acceptProgressLines([{ ...linesAt(7)[0], bound: "lowerbound" }], 4), null);
+  const valid = controller.acceptProgressLines(linesAt(7).slice(0, 1), 4);
+  assert.equal(valid.best.uci, "e2e4");
+  assert.equal(valid.objectiveDepth, 7);
+});
+
+test("an invalid new-depth line cannot erase the last valid publication or break manual stop", () => {
+  const controller = new AnalysisController({ fen, config: { maxLoss: 50 }, targetDepth: 40 });
+  assert.ok(controller.acceptProgressLines(linesAt(7).slice(0, 3), 4));
+  const priorPublication = controller.publishedSnapshot;
+  assert.equal(controller.acceptProgressLines([{ ...linesAt(8)[0], cp: null, mate: null }], 4), null);
+  assert.equal(controller.progressDepth, 7);
+  assert.equal(controller.progressSnapshot[0].depth, 7);
+  assert.equal(controller.publishedSnapshot, priorPublication);
+  assert.equal(controller.acceptProgressLines([{ ...linesAt(8)[0], multipv: 2 }], 4), null);
+  assert.equal(controller.progressDepth, 7);
+  controller.stopManually();
+  const result = controller.publishFinal({ reason: "manual-stop" });
+  assert.equal(result.objectiveDepth, 7);
+  assert.equal(result.best.uci, "e2e4");
 });
 
 test("publishes one frozen result with the safe #3+ alternative only at target depth", () => {
@@ -77,7 +141,20 @@ test("manual stop publishes only the last complete snapshot and clearly marks it
   assert.equal(result.objectiveDepth, 20);
   assert.equal(result.partial, true);
   assert.equal(result.targetReached, false);
-  assert.equal(controller.objectiveSnapshot[0].depth, 20);
+  assert.equal(result.candidates[0].depth, 20);
+});
+
+test("manual stop can publish currently validated staged lines without a complete MultiPV set", () => {
+  const controller = new AnalysisController({ fen, config: { maxLoss: 50 }, targetDepth: 40 });
+  assert.ok(controller.acceptProgressLines(linesAt(12).slice(0, 3), 4));
+  controller.reportObjectiveProgress(17);
+  assert.equal(controller.stopManually(), true);
+  const result = controller.publishFinal({ reason: "manual-stop" });
+  assert.equal(result.objectiveDepth, 12);
+  assert.equal(result.partial, true);
+  assert.equal(result.best.uci, "e2e4");
+  assert.equal(result.second.uci, "d2d4");
+  assert.equal(result.creative.uci, "g1f3");
 });
 
 test("manual stop after the target-depth snapshot keeps the result final, not partial", () => {

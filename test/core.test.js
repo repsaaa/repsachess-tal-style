@@ -15,6 +15,7 @@ import {
   positionFromEditor,
   readPrincipalVariation,
   selectStockfishAlternative,
+  classifyStockfishIdea,
   validatePositionFen,
 } from "../src/core.js";
 import { parseInfoLine, UciEngine } from "../src/uciEngine.js";
@@ -270,6 +271,22 @@ test("chooses the highest ranked safe quiet Stockfish alternative from #3 onward
   assert.equal(selected.loss, 22);
   assert.equal(selected.cp, lines[2].cp);
   assert.equal(selected.pv, lines[2].pv);
+});
+
+test("PV idea labels require a material-confirmed sacrifice or opened slider line", () => {
+  const sacrificeFen = "7k/8/8/8/R6q/8/8/K7 w - - 0 1";
+  const sacrifice = classifyStockfishIdea(sacrificeFen, { pv: "a4c4 h4c4 a1b1" });
+  assert.deepEqual(sacrifice, { type: "sacrifice-in-pv", label: "Жертва в PV", plies: 2 });
+
+  const equalExchangeFen = "1k5r/8/8/8/R6q/8/8/K7 w - - 0 1";
+  assert.equal(classifyStockfishIdea(equalExchangeFen, { pv: "a4h4 h8h4" }), null,
+    "winning a queen before losing a rook is not described as a sacrifice");
+
+  const preparationFen = "7k/6q1/8/8/8/2P5/8/B3K3 w - - 0 1";
+  const preparation = classifyStockfishIdea(preparationFen, { pv: "c3c4 h8g8 a1g7" });
+  assert.deepEqual(preparation, { type: "preparatory-line", label: "Подготовка линии для взятия по PV", plies: 3 });
+  assert.equal(classifyStockfishIdea(preparationFen, { pv: "c3c4 h8g8 e1d1" }), null,
+    "a quiet move without a later capture along the opened ray gets no tactical label");
 });
 
 test("mate-ranked alternatives keep mate data and never receive a fabricated cp loss", () => {
