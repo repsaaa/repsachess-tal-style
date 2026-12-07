@@ -1,0 +1,6 @@
+Cburnett chess-piece SVG set by Colin M. L. Burnett.
+Source: https://github.com/lichess-org/lila/tree/master/public/piece/cburnett
+The Lichess source inventory (COPYING.md) identifies this set as GPL version 2 or later (GPL-2.0-or-later).
+This distribution includes the complete license text in LICENSE-GPL-2.0-or-later.txt.
+The artwork is used unmodified; repsachess is distributed under GPL-3.0, permitted under the artwork's "or later" grant.
+

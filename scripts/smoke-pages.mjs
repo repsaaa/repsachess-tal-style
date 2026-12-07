@@ -25,7 +25,7 @@ try {
   assert.ok(scriptPath?.startsWith(basePath), "JavaScript URL carries the repository base path");
   assert.ok(stylesheetPath?.startsWith(basePath), "CSS URL carries the repository base path");
 
-  const [script, stylesheet, manifest, serviceWorker, fullWorker, wasm, icon, svgIcon] = await Promise.all([
+  const [script, stylesheet, manifest, serviceWorker, fullWorker, wasm, icon, svgIcon, ...pieces] = await Promise.all([
     fetch("http://127.0.0.1:" + address.port + scriptPath),
     fetch("http://127.0.0.1:" + address.port + stylesheetPath),
     get("manifest.webmanifest"),
@@ -33,9 +33,11 @@ try {
     get("engine/full/stockfish-19-single.js"),
     get("engine/full/stockfish-19-single.wasm"),
     get("icons/repsachess.png"),
-    get("icons/repsachess.svg")
+    get("icons/repsachess.svg"),
+    ...["wP", "wN", "wB", "wR", "wQ", "wK", "bP", "bN", "bB", "bR", "bQ", "bK"]
+      .map((piece) => get("pieces/cburnett/" + piece + ".svg"))
   ]);
-  for (const response of [script, stylesheet, manifest, serviceWorker, fullWorker, wasm, icon, svgIcon]) {
+  for (const response of [script, stylesheet, manifest, serviceWorker, fullWorker, wasm, icon, svgIcon, ...pieces]) {
     assert.equal(response.status, 200, "Pages asset is served: " + response.url);
   }
 
@@ -55,10 +57,12 @@ try {
   assert.equal(pngView.getUint32(20), 180, "Apple touch icon is 180 px high");
   assert.match(svgIcon.headers.get("content-type") || "", /image\/svg\+xml/i);
   assert.match(await svgIcon.text(), /<svg[\s>]/i, "SVG icon is XML, not SPA HTML fallback");
+  assert.ok(pieces.every((response) => /image\/svg\+xml/i.test(response.headers.get("content-type") || "")), "all twelve pieces are served as SVGs under the Pages base path");
   const scriptSource = await script.text();
   assert.ok(scriptSource.includes("repsachess-tal-style/"), "Stockfish worker uses the project base path");
   assert.ok(scriptSource.includes("engine/full/stockfish-19-single.js"), "Full Stockfish worker script is referenced");
   const workerSource = await serviceWorker.text();
+  assert.match(workerSource, /pieces\/cburnett\/wN\.svg/);
   assert.match(workerSource, /new URL\(path, self\.registration\.scope\)/);
   assert.match(workerSource, /assets\/index-[^"]+\.js/);
   assert.doesNotMatch(workerSource, /"engine\/full\/stockfish-19-single\.wasm"/, "large Full WASM is not part of install precache");

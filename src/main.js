@@ -15,11 +15,7 @@ import { AnalysisController } from "./analysisController.js";
 import { eraseEditorPiece, moveEditorPiece, placeEditorPiece, rememberEditorChange, restoreEditorHistory, setEditorTurn } from "./editor.js";
 import "./style.css";
 
-const PIECES = {
-  wk: "wk", wq: "wq", wr: "wr", wb: "wb", wn: "wn", wp: "wp",
-  bk: "bk", bq: "bq", br: "br", bb: "bb", bn: "bn", bp: "bp"
-};
-const PIECE_SPRITE = import.meta.env.BASE_URL + "pieces/pieces.svg";
+const PIECE_ASSET_BASE = import.meta.env.BASE_URL + "pieces/cburnett/";
 const rootElement = document.querySelector("#app");
 const APP_BASE_PATH = import.meta.env.BASE_URL;
 if (window.top !== window.self) {
@@ -31,7 +27,9 @@ const engine = new UciEngine(fullEngineUrl);
 engine.onProgress = (progress) => {
   if (!progress || state.finalResult) return;
   const percent = Math.max(0, Math.min(100, Math.round(Number(progress.percent) * 100)));
-  state.engineStatus = "Загрузка Stockfish 19 Full · " + percent + "%";
+  state.engineStatus = progress.ready === true
+    ? "Stockfish 19 Full загружен · запуск первого поиска"
+    : "Загрузка Stockfish 19 Full · " + percent + "%";
   renderEngineViews();
 };
 let toastTimer;
@@ -83,8 +81,8 @@ function escapeHtml(value) {
 
 function pieceAt(piece) {
   if (!piece) return "";
-  const symbol = PIECES[piece.color + piece.type];
-  return '<svg class="piece-svg" viewBox="0 0 45 45" aria-hidden="true"><use href="' + PIECE_SPRITE + "#" + symbol + '"></use></svg>';
+  const symbol = (piece.color === "w" ? "w" : "b") + piece.type.toUpperCase();
+  return '<img class="piece-svg" src="' + PIECE_ASSET_BASE + symbol + '.svg" alt="" aria-hidden="true" draggable="false">';
 }
 
 function cloneBoard(board) {
@@ -212,6 +210,11 @@ function analysisStatusText() {
     return result ? "На паузе · сохранено " + result.objectiveDepth + " ply" : "На паузе";
   }
   const search = "поиск " + state.currentSearchDepth + "/" + state.engineDepth;
+  if (!state.currentSearchDepth && !result) {
+    return /загрузка/i.test(state.engineStatus)
+      ? state.engineStatus + " · первые линии появятся после загрузки движка"
+      : "Начальный расчёт Stockfish Full · " + search + " · ожидаем первые линии";
+  }
   if (result && result.objectiveDepth > state.currentSearchDepth) {
     return "Анализирует · " + search + " · сохранено " + result.objectiveDepth + " ply";
   }
@@ -482,6 +485,22 @@ function creativeRecommendationMarkup() {
     (continuation ? " · " + escapeHtml(continuation) : "") + "</span></div>";
 }
 
+function engineWaitingMarkup() {
+  const result = displayResult();
+  if (result || state.analysisPaused || state.backgroundPaused ||
+      /ошиб|не поддерж|^(Мат|Пат|Ничья|Можно заявить)/i.test(state.engineStatus)) return "";
+  const loading = /загрузка/i.test(state.engineStatus);
+  const loaded = /загружен/i.test(state.engineStatus);
+  return '<div class="engine-waiting" role="status" aria-live="polite"><span class="engine-wait-spinner" aria-hidden="true"></span>' +
+    '<span><strong>' + (loading ? "Загружается Stockfish 19 Full" : loaded ? "Stockfish 19 Full готовит первый поиск" : "Stockfish 19 Full считает первые линии") + '</strong>' +
+    '<small>' + (loading
+      ? "При первом запуске загрузка движка может занять время."
+      : loaded
+        ? "Движок загружен; рекомендации появятся после первой валидной MultiPV-линии. Цель поиска — 40 ply."
+        : "Стрелки появятся после первых валидных MultiPV-линий; поиск идёт до цели 40 ply.") +
+    "</small></span></div>";
+}
+
 function renderEngineViews() {
   const result = displayResult();
   applyDisplayedSnapshot(result);
@@ -528,6 +547,8 @@ function renderEngineViews() {
   if (bestEval) bestEval.textContent = (result ? formatEvaluation(result.best, game.turn()) : "—") + " · Stockfish";
   const secondSlot = rootElement.querySelector("#second-slot");
   if (secondSlot) secondSlot.innerHTML = secondRecommendationMarkup();
+  const engineWaitSlot = rootElement.querySelector("#engine-wait-slot");
+  if (engineWaitSlot) engineWaitSlot.innerHTML = engineWaitingMarkup();
   const creativeSlot = rootElement.querySelector("#creative-slot");
   if (creativeSlot) creativeSlot.innerHTML = creativeRecommendationMarkup();
   const analysisButton = rootElement.querySelector("[data-action='toggle-analysis']");
@@ -719,6 +740,7 @@ function render() {
     '<div class="recommendation-item best-item"><span class="recommendation-label"><span class="legend-dot blue-dot"></span>Лучший ход</span>',
     '<strong class="recommendation-move" id="best-move">' + escapeHtml(state.best ? moveSan(currentFen(), state.best.uci) : "—") + '</strong>',
     '<span class="recommendation-eval" id="best-eval">' + escapeHtml(formatEvaluation(state.best, currentGame().turn())) + " · Stockfish</span></div>",
+    '<div id="engine-wait-slot">' + engineWaitingMarkup() + "</div>",
     '<div id="second-slot">' + secondRecommendationMarkup() + "</div>",
     '<div id="creative-slot">' + creativeRecommendationMarkup() + "</div>",
     '<div class="recommendation-footer"><span>Сторона хода</span><strong>' + turn + "</strong></div></section>",

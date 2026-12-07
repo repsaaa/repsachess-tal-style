@@ -22,7 +22,7 @@ try {
   assert.ok(scriptPath, "built JavaScript entry is linked");
   assert.ok(stylesheetPath, "built stylesheet is linked");
 
-  const [script, stylesheet, manifest, serviceWorker, wasm, fullWorker, icon, svgIcon] = await Promise.all([
+  const [script, stylesheet, manifest, serviceWorker, wasm, fullWorker, icon, svgIcon, ...pieces] = await Promise.all([
     fetch(baseUrl + scriptPath),
     fetch(baseUrl + stylesheetPath),
     fetch(baseUrl + "/manifest.webmanifest"),
@@ -30,9 +30,11 @@ try {
     fetch(baseUrl + "/engine/full/stockfish-19-single.wasm"),
     fetch(baseUrl + "/engine/full/stockfish-19-single.js"),
     fetch(baseUrl + "/icons/repsachess.png"),
-    fetch(baseUrl + "/icons/repsachess.svg")
+    fetch(baseUrl + "/icons/repsachess.svg"),
+    ...["wP", "wN", "wB", "wR", "wQ", "wK", "bP", "bN", "bB", "bR", "bQ", "bK"]
+      .map((piece) => fetch(baseUrl + "/pieces/cburnett/" + piece + ".svg"))
   ]);
-  for (const response of [script, stylesheet, manifest, serviceWorker, wasm, fullWorker, icon, svgIcon]) {
+  for (const response of [script, stylesheet, manifest, serviceWorker, wasm, fullWorker, icon, svgIcon, ...pieces]) {
     assert.equal(response.status, 200, "production asset is served: " + response.url);
   }
 
@@ -53,6 +55,7 @@ try {
   assert.equal(pngView.getUint32(20), 180);
   assert.match(svgIcon.headers.get("content-type") || "", /image\/svg\+xml/i);
   assert.match(await svgIcon.text(), /<svg[\s>]/i);
+  assert.ok(pieces.every((response) => /image\/svg\+xml/i.test(response.headers.get("content-type") || "")), "all twelve chess figures are served as SVGs");
   const workerSource = await serviceWorker.text();
   assert.match(workerSource, /assets\/index-[^"]+\.js/);
   assert.doesNotMatch(workerSource, /"engine\/full\/stockfish-19-single\.wasm"/);

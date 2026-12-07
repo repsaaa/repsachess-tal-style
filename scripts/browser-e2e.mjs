@@ -109,24 +109,27 @@ async function assertArrowMatchesMove(page, selector, uci, flipped = false) {
 }
 
 try {
-  // Verify that all local symbol references render in the actual browser.
+  // Verify that all twelve licensed local Cburnett SVGs load in the actual browser.
   {
     const { context, page } = await newPage({ width: 390, height: 844 });
-    await page.waitForFunction(() => document.querySelectorAll(".board-grid > .square .piece-svg use").length === 32);
-    const svg = await page.evaluate(async () => {
-      const url = document.querySelector(".piece-svg use").getAttribute("href").split("#")[0];
-      const response = await fetch(url);
-      const xml = new DOMParser().parseFromString(await response.text(), "image/svg+xml");
-      const ids = [...xml.querySelectorAll("symbol")].map((item) => item.id);
-      const bounds = [...document.querySelectorAll(".piece-svg use")].map((item) => {
-        const box = item.getBBox();
-        return [box.width, box.height];
-      });
-      return { status: response.status, ids, bounds };
+    await page.waitForFunction(() => {
+      const pieces = [...document.querySelectorAll(".board-grid > .square img.piece-svg")];
+      return pieces.length === 32 && pieces.every((piece) => piece.complete);
     });
-    assert.equal(svg.status, 200);
-    assert.equal(new Set(svg.ids).size, 12, "sprite defines all 12 unique pieces");
-    assert.ok(svg.bounds.every(([width, height]) => width > 0 && height > 0), "external SVG <use> paints non-empty geometry");
+    const pieceAssets = await page.locator(".board-grid > .square img.piece-svg").evaluateAll((pieces) => ({
+      files: [...new Set(pieces.map((piece) => new URL(piece.src).pathname.split("/").at(-1)))].sort(),
+      bounds: pieces.map((piece) => {
+        const box = piece.getBoundingClientRect();
+        return [box.width, box.height, piece.naturalWidth, piece.naturalHeight];
+      })
+    }));
+    assert.equal(pieceAssets.files.length, 12, "the board loads all 12 distinct Cburnett figures");
+    assert.ok(pieceAssets.files.includes("wN.svg") && pieceAssets.files.includes("bN.svg"), "both horse silhouettes are present");
+    assert.ok(pieceAssets.bounds.every(([width, height, naturalWidth, naturalHeight]) => width > 0 && height > 0 && Math.abs(width - height) <= 1 && naturalWidth > 0 && naturalHeight > 0),
+      "all piece SVGs load with visible square bounds");
+    await page.locator(".engine-waiting").waitFor();
+    assert.match(await page.locator("#analysis-status").innerText(), /начальный расчёт|загрузка stockfish/i,
+      "the app explains why the first recommendations have not arrived yet");
     const geometry = await page.evaluate(() => {
       const board = document.querySelector(".board-frame").getBoundingClientRect();
       const grid = document.querySelector(".board-grid").getBoundingClientRect();
@@ -245,13 +248,13 @@ try {
     await page.getByRole("button", { name: "Переместить" }).click();
     await page.locator('.editor-board [data-square="e2"]').click();
     await page.locator('.editor-board [data-square="e4"]').click();
-    assert.equal(await page.locator('.editor-board [data-square="e4"] .piece-svg use').count(), 1, "editor supports two-click move");
+    assert.equal(await page.locator('.editor-board [data-square="e4"] img.piece-svg').count(), 1, "editor supports two-click move with the shared figure set");
     const requestsBeforeApply = await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length);
     await page.getByRole("button", { name: "Анализировать" }).click();
     await page.waitForFunction(() => !document.querySelector(".editor-screen"));
     await page.waitForFunction((previous) => window.__fakeStockfish.workers.at(-1).go.length > previous,
       requestsBeforeApply);
-    assert.equal(await page.locator('.board-grid [data-square="e4"] .piece-svg use').count(), 1,
+    assert.equal(await page.locator('.board-grid [data-square="e4"] img.piece-svg').count(), 1,
       "applying the editor position preserves its edited board");
     await context.close();
   }
@@ -306,7 +309,7 @@ try {
     const { context, page } = await newPage({ width: 390, height: 844 }, { touch: true });
     await page.locator('.board-grid [data-square="e2"]').tap();
     await page.locator('.board-grid [data-square="e4"]').tap();
-    await page.waitForFunction(() => document.querySelector('.board-grid [data-square="e4"] .piece-svg use'));
+    await page.waitForFunction(() => document.querySelector('.board-grid [data-square="e4"] img.piece-svg'));
     await page.screenshot({ path: resolve(screenshotDir, "analysis-mobile-touch-390x844.png"), fullPage: true });
     await context.close();
   }
