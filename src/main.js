@@ -201,7 +201,9 @@ function analysisStatusText() {
   if (/ошиб|недост|не поддерж/i.test(state.engineStatus)) return "Не удалось проанализировать позицию";
   if (/^(Мат|Пат|Ничья|Можно заявить)/i.test(state.engineStatus)) return state.engineStatus;
   if (state.finalResult && result === state.finalResult && state.finalResult.objectiveDepth >= state.displayedDepthFloor) {
-    return state.finalResult.partial ? "Остановлено · " + state.finalResult.objectiveDepth + " ply" : "Готово · " + state.finalResult.objectiveDepth + " ply";
+    return state.finalResult.partial
+      ? "Остановлено · " + state.finalResult.objectiveDepth + " ply"
+      : "Готово · " + state.finalResult.objectiveDepth + " ply · стрелки зафиксированы";
   }
   if (state.analysisPaused) {
     return result ? "Остановлено · сохранено " + result.objectiveDepth + " ply" : "Остановлено";
@@ -218,7 +220,8 @@ function analysisStatusText() {
   if (result && result.objectiveDepth > state.currentSearchDepth) {
     return "Анализирует · " + search + " · сохранено " + result.objectiveDepth + " ply";
   }
-  return "Анализирует · " + search + (result ? " · линии " + result.objectiveDepth + " ply" : "");
+  return "Анализирует · " + search + (result ? " · линии " + result.objectiveDepth + " ply" : "") +
+    " · итог фиксируется на " + state.engineDepth + " ply";
 }
 
 function toggleAnalysisPause() {

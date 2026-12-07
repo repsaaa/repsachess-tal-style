@@ -173,6 +173,14 @@ try {
     assert.equal(secondArrowStyle.stroke, "rgb(196, 203, 208)", "second-best Stockfish move uses the gray arrow color");
     assert.equal(secondArrowStyle.dash, "none", "second-best arrow is solid and visually distinct");
     assert.match(secondArrowStyle.marker, /arrow-gray/, "second-best arrow has the matching gray arrowhead");
+    const creativeArrowStyle = await page.locator(".move-arrow.arrow-creative").first().evaluate((el) => ({
+      stroke: getComputedStyle(el).stroke,
+      dash: getComputedStyle(el).strokeDasharray,
+      marker: el.getAttribute("marker-end")
+    }));
+    assert.equal(creativeArrowStyle.stroke, "rgb(180, 135, 255)", "creative arrow uses the purple recommendation color");
+    assert.equal(creativeArrowStyle.dash, "none", "creative arrow is continuous, not dashed");
+    assert.match(creativeArrowStyle.marker, /arrow-violet/, "creative arrow has the purple arrowhead");
     const recommendationsText = await page.locator(".recommendation-card").innerText();
     assert.doesNotMatch(recommendationsText, /жертва в PV|подготовка линии|№10/i, "cards show moves and real engine scores without motif or internal-rank labels");
     const baseline = await page.evaluate(() => ({
@@ -208,8 +216,28 @@ try {
 
     await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emitSnapshot(40, 10));
     await page.evaluate(() => window.__fakeStockfish.workers.at(-1).finish("e2e4"));
-    await page.getByText("Готово · 40 ply", { exact: true }).waitFor();
-    assert.match(await page.locator("#analysis-status").innerText(), /Готово · 40 ply/);
+    await page.waitForFunction(() => document.querySelector("#analysis-status")?.textContent.includes("Готово · 40 ply · стрелки зафиксированы"));
+    assert.match(await page.locator("#analysis-status").innerText(), /Готово · 40 ply · стрелки зафиксированы/);
+    const frozenRecommendations = await page.evaluate(() => ({
+      best: document.querySelector("#best-move").textContent,
+      second: document.querySelector("#second-slot").textContent,
+      creative: document.querySelector("#creative-slot").textContent,
+      arrows: [...document.querySelectorAll(".move-arrow")].map((line) => [line.getAttribute("class"), line.getAttribute("x1"), line.getAttribute("y1"), line.getAttribute("x2"), line.getAttribute("y2")])
+    }));
+    await page.evaluate(() => {
+      const worker = window.__fakeStockfish.workers.at(-1);
+      worker.emitSnapshot(41, 10);
+      worker.emitLine(42, 1, -120);
+      worker.finish("d2d4");
+    });
+    await page.waitForTimeout(100);
+    const afterFinalUpdates = await page.evaluate(() => ({
+      best: document.querySelector("#best-move").textContent,
+      second: document.querySelector("#second-slot").textContent,
+      creative: document.querySelector("#creative-slot").textContent,
+      arrows: [...document.querySelectorAll(".move-arrow")].map((line) => [line.getAttribute("class"), line.getAttribute("x1"), line.getAttribute("y1"), line.getAttribute("x2"), line.getAttribute("y2")])
+    }));
+    assert.deepEqual(afterFinalUpdates, frozenRecommendations, "moves and all arrows stay frozen after target depth is finalized");
     await page.screenshot({ path: resolve(screenshotDir, "analysis-mobile-390x844-final.png"), fullPage: true });
 
     assert.equal(await page.getByRole("button", { name: "Повторить анализ" }).count(), 0,

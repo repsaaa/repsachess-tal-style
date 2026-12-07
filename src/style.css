@@ -79,7 +79,7 @@ button { color: inherit; }
 .move-arrow { fill: none; stroke-width: .075; stroke-linecap: round; opacity: .92; }
 .arrow-best { stroke: var(--blue); }
 .arrow-second { stroke: var(--gray); stroke-dasharray: none; stroke-width: .075; opacity: .94; }
-.arrow-creative { stroke: var(--violet); stroke-dasharray: .18 .08; opacity: .95; }
+.arrow-creative { stroke: var(--violet); stroke-dasharray: none; opacity: .95; }
 .arrow-creative-overlap { stroke-width: .09; opacity: .98; }
 .evaluation-column { position: relative; min-height: 0; align-self: stretch; }
 .evaluation-bar { position: absolute; top: 5px; right: 4px; bottom: 5px; width: 16px; overflow: hidden; border: 1px solid #8e98a6; border-radius: 7px; background: #343942; }

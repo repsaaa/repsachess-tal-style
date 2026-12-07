@@ -132,7 +132,9 @@ test("publishes one frozen result with the safe #3+ alternative only at target d
   assert.equal(result.creative.cp, result.candidates[3].cp);
   assert.equal(result.creative.pv, result.candidates[3].pv);
   assert.equal(controller.acceptObjectiveSnapshot(linesAt(41), 4), false);
+  assert.equal(controller.acceptProgressLines(linesAt(41), 4), null);
   assert.equal(controller.finalResult, result);
+  assert.equal(controller.publishedSnapshot, result);
   assert.equal(Object.isFrozen(result), true);
 });
 
