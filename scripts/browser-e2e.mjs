@@ -362,12 +362,19 @@ try {
     assert.equal(cloudRequests.length, 0, "Cloud Eval is disabled by default and makes no network request");
     await page.getByRole("button", { name: "Меню" }).click();
     await page.getByRole("button", { name: "Настройки анализа" }).click();
+    assert.match(await page.locator(".cloud-setting .field-hint").innerText(),
+      /браузерной pwa нельзя задать user-agent через fetch/i);
     await page.getByRole("checkbox", { name: /необязательный кэш lichess cloud eval/i }).check();
     await page.getByRole("button", { name: "Сохранить настройки" }).click();
     await page.getByText("Кэш Lichess · предварительно", { exact: true }).waitFor();
     await page.locator(".cloud-preview-line strong").first().waitFor();
     assert.equal(await page.locator(".cloud-preview-line strong").first().innerText(), "d4");
+    assert.equal(await page.locator(".cloud-preview-line").first().locator("span").nth(1).innerText(), "+0.75",
+      "cached evaluation is explicitly shown in White's perspective in its own card");
     assert.equal(await page.locator("#best-move").innerText(), "—", "cloud candidate does not become a Stockfish recommendation");
+    assert.equal(await page.locator("#eval-value").innerText(), "—", "Cloud Eval never supplies the evaluation-bar number");
+    assert.equal(await page.locator("#eval-state").innerText(), "Идёт анализ", "the evaluation bar remains pending without a local line");
+    assert.equal(await page.locator(".evaluation-bar").getAttribute("aria-label"), "Идёт анализ Stockfish");
     assert.equal(await page.locator(".move-arrow.arrow-cloud-preview").count(), 2,
       "cached lines are visibly provisional until local Stockfish responds");
     assert.equal(cloudRequests.length, 1);
@@ -377,6 +384,7 @@ try {
     assert.equal(await page.locator(".move-arrow.arrow-cloud-preview").count(), 2,
       "cached first and second lines appear as temporary blue and gray arrows");
     assert.match(await page.locator(".cloud-preview-note").innerText(), /сплошные.*предварительный кэш/i);
+    assert.match(await page.locator(".cloud-preview-note").innerText(), /оценка в карточке lichess дана с точки зрения белых; шкала показывает stockfish или ожидание/i);
     assert.deepEqual(await page.locator(".move-arrow.arrow-cloud-preview").evaluateAll((arrows) =>
       arrows.map((arrow) => getComputedStyle(arrow).strokeDasharray)), ["none", "none"],
     "Cloud Eval preview arrows are solid while remaining visually provisional");
@@ -385,6 +393,8 @@ try {
 
     await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emitLine(8, 1));
     await page.waitForFunction(() => document.querySelector("#best-move")?.textContent === "e4");
+    assert.equal(await page.locator("#eval-state").innerText(), "Предварительно",
+      "the evaluation bar switches to the local Stockfish result when its first line arrives");
     assert.equal(await page.locator(".move-arrow.arrow-cloud-preview").count(), 1,
       "the first local line immediately replaces only the provisional blue arrow");
     assert.equal(await page.locator(".move-arrow.arrow-cloud-preview.arrow-best").count(), 0);

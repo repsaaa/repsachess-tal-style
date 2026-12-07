@@ -2,6 +2,7 @@ const { app, BrowserWindow, Menu } = require("electron");
 const fs = require("node:fs/promises");
 const http = require("node:http");
 const path = require("node:path");
+const { isAllowedAppRequest } = require("./network-policy.cjs");
 
 let server;
 
@@ -90,6 +91,17 @@ async function createWindow() {
   });
 
   const contents = window.webContents;
+  const developmentUrl = process.env.VITE_DEV_SERVER_URL;
+  const allowedOrigin = developmentUrl ? new URL(developmentUrl).origin : null;
+  contents.session.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*"] }, (details, callback) => {
+    const appOrigin = server ? "http://127.0.0.1:" + server.address().port : null;
+    callback({ cancel: !isAllowedAppRequest({
+      url: details.url,
+      method: details.method,
+      appOrigin,
+      developmentOrigin: allowedOrigin
+    }) });
+  });
   contents.session.webRequest.onBeforeSendHeaders({ urls: ["https://lichess.org/api/cloud-eval*"] }, (details, callback) => {
     const requestHeaders = { ...details.requestHeaders };
     for (const header of Object.keys(requestHeaders)) {
@@ -98,8 +110,6 @@ async function createWindow() {
     requestHeaders["User-Agent"] = "repsachess/" + app.getVersion() + " (+https://github.com/repsaaa/repsachess-tal-style)";
     callback({ requestHeaders });
   });
-  const developmentUrl = process.env.VITE_DEV_SERVER_URL;
-  const allowedOrigin = developmentUrl ? new URL(developmentUrl).origin : null;
   contents.setWindowOpenHandler(() => ({ action: "deny" }));
   contents.on("will-navigate", (event, url) => {
     let targetOrigin;

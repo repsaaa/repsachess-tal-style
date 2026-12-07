@@ -523,7 +523,7 @@ function cloudEvalMarkup() {
   }
   return '<section class="cloud-preview" aria-label="Предварительная оценка из кэша Lichess"><div class="cloud-preview-heading">' +
     '<strong>Кэш Lichess · предварительно</strong><span>Внешние данные, не рекомендации</span></div>' + content +
-    '<small class="cloud-preview-note">Полупрозрачные сплошные синие и серые стрелки — предварительный кэш. Stockfish заменит каждую своей линией. Оценки Lichess и шкала показывают преимущество белых; фиолетовый ход выбирается только локально.</small></section>';
+    '<small class="cloud-preview-note">Полупрозрачные сплошные синие и серые стрелки — предварительный кэш. Stockfish заменит каждую своей линией. Оценка в карточке Lichess дана с точки зрения белых; шкала показывает Stockfish или ожидание его анализа. Фиолетовый ход выбирается только локально.</small></section>';
 }
 
 function requestCloudPreview(fen, positionId, { retry = false } = {}) {
@@ -708,7 +708,7 @@ function settingsMarkup() {
     '<p class="field-hint">Прогресс отображается во время единого полного анализа позиции.</p>' +
     '<div class="tool-section cloud-setting"><label class="check-option"><input id="cloud-eval-enabled" type="checkbox"' +
       (state.cloudEvalEnabled ? " checked" : "") + '><span>Необязательный кэш Lichess Cloud Eval</span></label>' +
-      '<p class="field-hint">При включении FEN отправляется в публичный API один раз за позицию. Кэш может показать полупрозрачные сплошные предварительные синие и серые стрелки; локальный Stockfish заменяет каждую своей линией. Веб-браузер использует собственный User-Agent и может быть ограничен Lichess; Android и Electron добавляют идентификатор repsachess.</p></div>' +
+      '<p class="field-hint">При включении FEN отправляется в публичный API один раз за позицию. Кэш может показать полупрозрачные сплошные предварительные синие и серые стрелки; локальный Stockfish заменяет каждую своей линией. Оценка в карточке Lichess дана с точки зрения белых; шкала и число рядом с ней берутся только из Stockfish или показывают ожидание анализа. В браузерной PWA нельзя задать User-Agent через fetch, поэтому Lichess может ограничить запрос; локальный Stockfish работает независимо. Android и Electron добавляют идентификатор repsachess.</p></div>' +
     '<div class="setting-row"><div><strong>Допустимая потеря</strong><span>Максимальная разница от лучшего хода</span></div>' +
     '<output id="loss-value">' + (state.maxLoss / 100).toFixed(2) + "</output></div>" +
     '<input id="loss-control" type="range" min="0" max="50" step="5" value="' + state.maxLoss + '">' +

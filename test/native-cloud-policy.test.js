@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
@@ -7,6 +8,7 @@ const androidBuild = await readFile(new URL("../android/app/build.gradle", impor
 const androidCopy = await readFile(new URL("../scripts/copy-android-apk.cjs", import.meta.url), "utf8");
 const electronMain = await readFile(new URL("../electron/main.cjs", import.meta.url), "utf8");
 const packageJson = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+const { isAllowedAppRequest } = createRequire(import.meta.url)("../electron/network-policy.cjs");
 
 test("Android native request policy allows only the exact Cloud Eval GET and blocks other external URLs", () => {
   const method = androidMain.match(/private static boolean isLichessCloudEval\(Uri uri, String method\) \{([\s\S]*?)\n    \}/);
@@ -31,4 +33,23 @@ test("Android and Electron identify the versioned app in Cloud Eval User-Agent",
   assert.ok(androidCopy.includes("versionName='" + packageJson.version.replaceAll(".", "\\.") + "'"));
   assert.match(electronMain, /requestHeaders\["User-Agent"\] = "repsachess\/" \+ app\.getVersion\(\)/);
   assert.match(electronMain, /urls: \["https:\/\/lichess\.org\/api\/cloud-eval\*"\]/);
+});
+
+test("Electron allows only local app requests and the exact Cloud Eval GET externally", () => {
+  const policy = { appOrigin: "http://127.0.0.1:43210", developmentOrigin: "http://127.0.0.1:5173" };
+  assert.equal(isAllowedAppRequest({ ...policy, url: "http://127.0.0.1:43210/assets/app.js", method: "GET" }), true);
+  assert.equal(isAllowedAppRequest({ ...policy, url: "http://127.0.0.1:5173/@vite/client", method: "GET" }), true);
+  assert.equal(isAllowedAppRequest({ ...policy, url: "https://lichess.org/api/cloud-eval?fen=position", method: "GET" }), true);
+  for (const request of [
+    { url: "https://lichess.org/api/cloud-eval", method: "POST" },
+    { url: "http://lichess.org/api/cloud-eval?fen=x", method: "GET" },
+    { url: "https://lichess.org/api/cloud-eval/other?fen=x", method: "GET" },
+    { url: "https://lichess.org/api/eval?fen=x", method: "GET" },
+    { url: "https://evil.example/api/cloud-eval?fen=x", method: "GET" },
+    { url: "https://lichess.org:8443/api/cloud-eval?fen=x", method: "GET" },
+    { url: "not a URL", method: "GET" }
+  ]) assert.equal(isAllowedAppRequest({ ...policy, ...request }), false, JSON.stringify(request));
+  assert.match(electronMain,
+    /onBeforeRequest\(\{ urls: \["http:\/\/\*\/\*", "https:\/\/\*\/\*"\] \}, \(details, callback\) => \{[\s\S]*?cancel: !isAllowedAppRequest/,
+    "Electron installs the policy on outgoing HTTP(S) requests");
 });
