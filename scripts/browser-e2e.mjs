@@ -162,6 +162,14 @@ try {
     await assertArrowMatchesMove(page, ".arrow-best", "e2e4");
     await assertArrowMatchesMove(page, ".arrow-second", "d2d4");
     await assertArrowMatchesMove(page, ".arrow-creative", "g2g4");
+    const secondArrowStyle = await page.locator(".move-arrow.arrow-second").first().evaluate((el) => ({
+      stroke: getComputedStyle(el).stroke,
+      dash: getComputedStyle(el).strokeDasharray,
+      marker: el.getAttribute("marker-end")
+    }));
+    assert.equal(secondArrowStyle.stroke, "rgb(196, 203, 208)", "second-best Stockfish move uses the gray arrow color");
+    assert.equal(secondArrowStyle.dash, "none", "second-best arrow is solid and visually distinct");
+    assert.match(secondArrowStyle.marker, /arrow-gray/, "second-best arrow has the matching gray arrowhead");
     const recommendationsText = await page.locator(".recommendation-card").innerText();
     assert.doesNotMatch(recommendationsText, /жертва в PV|подготовка линии|№10/i, "cards show moves and real engine scores without motif or internal-rank labels");
     const baseline = await page.evaluate(() => ({
