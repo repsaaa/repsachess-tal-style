@@ -1,4 +1,4 @@
-import { canonicalPositionId, classifyStockfishIdea, isCompleteMultiPvSnapshot, isValidStockfishLine, selectStockfishAlternative } from "./core.js";
+import { canonicalPositionId, isCompleteMultiPvSnapshot, isValidStockfishLine, selectStockfishAlternative } from "./core.js";
 
 const COMPLETE_STATES = new Set(["completed", "manual-stop", "error"]);
 let nextAnalysisId = 0;
@@ -26,6 +26,8 @@ export class AnalysisController {
     this.progressLines = new Map();
     this.progressSnapshot = null;
     this.publishedSnapshot = null;
+    this.creativeStageDepth = 0;
+    this.creativeStageCount = 0;
     this.finalResult = null;
     this.error = null;
     this.manuallyStopped = false;
@@ -55,8 +57,9 @@ export class AnalysisController {
     return true;
   }
 
-  acceptObjectiveSnapshot(lines, expectedPvs) {
+  acceptObjectiveSnapshot(lines, expectedPvs, analysisId = this.analysisId) {
     if (COMPLETE_STATES.has(this.status) || this.finalResult ||
+        analysisId !== this.analysisId || lines?.some((line) => line.analysisId != null && line.analysisId !== this.analysisId) ||
         !isCompleteMultiPvSnapshot(lines, expectedPvs, this.positionId, this.fen)) return false;
     const depth = lines[0].depth;
     if (depth < this.progressDepth || depth < this.objectiveDepth ||
@@ -77,9 +80,10 @@ export class AnalysisController {
     return true;
   }
 
-  acceptProgressLines(lines, expectedPvs) {
+  acceptProgressLines(lines, expectedPvs, analysisId = this.analysisId) {
     if (COMPLETE_STATES.has(this.status) || this.finalResult || !Array.isArray(lines) || !lines.length ||
-        !Number.isInteger(expectedPvs) || expectedPvs < 1) return null;
+        !Number.isInteger(expectedPvs) || expectedPvs < 1 || analysisId !== this.analysisId ||
+        lines.some((line) => line.analysisId != null && line.analysisId !== this.analysisId)) return null;
     const depth = Number(lines[0]?.depth);
     if (!Number.isInteger(depth) || depth < 1 || depth < this.progressDepth ||
         lines.some((line) => Number(line?.depth) !== depth)) return null;
@@ -89,6 +93,8 @@ export class AnalysisController {
     if (depth > this.progressDepth) {
       this.progressDepth = depth;
       this.progressLines = new Map();
+      this.creativeStageDepth = depth;
+      this.creativeStageCount = 0;
     }
     for (const line of lines) {
       if (!validLines.includes(line)) continue;
@@ -113,8 +119,12 @@ export class AnalysisController {
     const previous = this.publishedSnapshot;
     const newDepth = !previous || depth > previous.objectiveDepth;
     const addedSecond = !previous?.second && Boolean(next.second);
-    const addedCreative = !previous?.creative && Boolean(next.creative);
-    if (!newDepth && !addedSecond && !addedCreative) return null;
+    const earlyCreative = !previous?.creative && Boolean(next.creative) && this.creativeStageCount < 1;
+    const fullPoolCreativeRefinement = Boolean(previous?.creative && next.creative &&
+      previous.creative.uci !== next.creative.uci && prefix.length === expectedPvs &&
+      depth < this.targetDepth && this.creativeStageCount < 2);
+    if (earlyCreative || fullPoolCreativeRefinement) this.creativeStageCount += 1;
+    if (!newDepth && !addedSecond && !earlyCreative && !fullPoolCreativeRefinement) return null;
     this.publishedSnapshot = next;
     return next;
   }
@@ -137,7 +147,7 @@ export class AnalysisController {
       objectiveDepth: depth,
       best,
       second,
-      creative: creative ? Object.freeze({ ...creative, idea: classifyStockfishIdea(this.fen, creative) }) : null,
+      creative: creative ? Object.freeze({ ...creative }) : null,
       candidates,
       complete: false
     });
@@ -162,7 +172,7 @@ export class AnalysisController {
       fen: this.fen,
       maxLoss: Number.isFinite(Number(this.config.maxLoss)) ? Number(this.config.maxLoss) : 50
     });
-    const creative = safeAlternative ? Object.freeze({ ...safeAlternative, idea: classifyStockfishIdea(this.fen, safeAlternative) }) : null;
+    const creative = safeAlternative ? Object.freeze({ ...safeAlternative }) : null;
     const finalDepth = partial ? Number(candidates[0]?.depth || this.progressDepth) : this.objectiveDepth;
     this.finalResult = Object.freeze({
       analysisId: this.analysisId,

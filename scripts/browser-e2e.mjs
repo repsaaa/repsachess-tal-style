@@ -48,7 +48,10 @@ const initFakeWorker = () => {
     terminate() { this.terminated = true; }
     emitSnapshot(depth, count = 10) {
       const worker = this;
-      const pvLines = starts.slice(0, count).map((move) => move + " d7d5");
+      const moves = this.fen.split(" ")[1] === "b"
+        ? ["d7d5", "e7e5", "c7c5", "g8f6", "b8c6", "d7d6", "g7g6", "b7b6", "a7a6", "h7h6"]
+        : starts;
+      const pvLines = moves.slice(0, count);
       pvLines.forEach((pv, index) => {
         const score = index === 0 ? 28 : index === 1 ? 25 : 20 - index;
         worker.emit("info depth " + depth + " seldepth " + (depth + 4) + " multipv " + (index + 1) +
@@ -56,9 +59,12 @@ const initFakeWorker = () => {
       });
     }
     emitLine(depth, multipv, score = multipv === 1 ? 28 : multipv === 2 ? 25 : 20 - multipv) {
-      const move = starts[multipv - 1];
+      const moves = this.fen.split(" ")[1] === "b"
+        ? ["d7d5", "e7e5", "c7c5", "g8f6", "b8c6", "d7d6", "g7g6", "b7b6", "a7a6", "h7h6"]
+        : starts;
+      const move = moves[multipv - 1];
       this.emit("info depth " + depth + " seldepth " + (depth + 4) + " multipv " + multipv +
-        " score cp " + score + " wdl 390 390 220 pv " + move + " d7d5");
+        " score cp " + score + " wdl 390 390 220 pv " + move);
     }
     finish(bestmove = "e2e4") { this.emit("bestmove " + bestmove + " ponder d7d5"); }
   }
@@ -74,14 +80,32 @@ async function newPage(viewport, { touch = false } = {}) {
   const page = await context.newPage();
   await page.addInitScript(initFakeWorker);
   await page.goto(baseUrl, { waitUntil: "networkidle" });
-  await page.getByText("Идёт поиск", { exact: false }).first().waitFor({ timeout: 10000 });
+  await page.locator("#analysis-status").waitFor({ timeout: 10000 });
   await page.waitForFunction(() => window.__fakeStockfish?.workers.some((worker) => worker.go.length), null, { timeout: 10000 });
   return { context, page };
 }
 
 async function completeSnapshot(page, depth) {
   await page.evaluate((value) => window.__fakeStockfish.workers.at(-1).emitSnapshot(value, 10), depth);
-  await page.waitForFunction((value) => document.querySelector("#analysis-depth")?.textContent.includes("Линии " + value + " ply"), depth);
+  await page.waitForFunction((value) => document.querySelector("#analysis-status")?.textContent.includes("линии " + value + " ply"), depth);
+}
+
+async function assertArrowMatchesMove(page, selector, uci, flipped = false) {
+  const actual = await page.locator(selector).first().evaluate((line) => [
+    Number(line.getAttribute("x1")), Number(line.getAttribute("y1")),
+    Number(line.getAttribute("x2")), Number(line.getAttribute("y2"))
+  ]);
+  const center = (square) => {
+    const file = square.charCodeAt(0) - 97;
+    const rank = Number(square[1]) - 1;
+    return flipped ? [7 - file + .5, rank + .5] : [file + .5, 7 - rank + .5];
+  };
+  const from = center(uci.slice(0, 2));
+  const to = center(uci.slice(2, 4));
+  const startTrim = Math.hypot(actual[0] - from[0], actual[1] - from[1]);
+  const endTrim = Math.hypot(actual[2] - to[0], actual[3] - to[1]);
+  assert.ok(Math.abs(startTrim - .16) < .02, selector + " starts at " + uci.slice(0, 2));
+  assert.ok(Math.abs(endTrim - .20) < .02, selector + " points to " + uci.slice(2, 4));
 }
 
 try {
@@ -114,26 +138,40 @@ try {
 
     await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emitLine(8, 1));
     await page.waitForFunction(() => document.querySelector("#best-move")?.textContent === "e4");
-    assert.match(await page.locator("#analysis-depth").innerText(), /Линии 8 ply/);
+    assert.match(await page.locator("#analysis-status").innerText(), /линии 8 ply/i);
     assert.equal(await page.locator("#second-slot").innerText(), "", "second recommendation waits for its own line");
     await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emitLine(8, 1, -40));
     await page.waitForTimeout(100);
     assert.equal(await page.locator("#best-move").innerText(), "e4", "repeated same-depth MPV 1 cannot rewrite the published move");
     await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emitLine(8, 2));
-    await page.getByText("Второй ход · Stockfish №2").waitFor();
+    await page.getByText("Второй ход", { exact: true }).waitFor();
     assert.equal(await page.locator("#second-slot .recommendation-move").innerText(), "d4");
     await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emitLine(8, 3));
-    await page.getByText(/№3/).first().waitFor();
+    await page.getByText("Творческий ход", { exact: true }).waitFor();
     assert.equal(await page.locator("#creative-slot .recommendation-move").innerText(), "Nf3");
+    for (let rank = 4; rank <= 10; rank += 1) {
+      await page.evaluate((index) => window.__fakeStockfish.workers.at(-1).emitLine(8, index), rank);
+    }
+    await page.waitForFunction(() => document.querySelector("#creative-slot .recommendation-move")?.textContent === "g4");
+    for (let repeat = 0; repeat < 100; repeat += 1) {
+      await page.evaluate((index) => window.__fakeStockfish.workers.at(-1).emitLine(8, index, 100), repeat % 10 + 1);
+    }
+    await page.waitForTimeout(100);
+    assert.equal(await page.locator("#best-move").innerText(), "e4", "repeated same-depth lines cannot change blue recommendation");
+    assert.equal(await page.locator("#creative-slot .recommendation-move").innerText(), "g4", "completed pool refinement remains frozen within this depth");
+    await assertArrowMatchesMove(page, ".arrow-best", "e2e4");
+    await assertArrowMatchesMove(page, ".arrow-second", "d2d4");
+    await assertArrowMatchesMove(page, ".arrow-creative", "g2g4");
+    const recommendationsText = await page.locator(".recommendation-card").innerText();
+    assert.doesNotMatch(recommendationsText, /жертва в PV|подготовка линии|№10/i, "cards show moves and real engine scores without motif or internal-rank labels");
     const baseline = await page.evaluate(() => ({
-      depth: document.querySelector("#analysis-depth").textContent,
+      depth: document.querySelector("#analysis-status").textContent,
       best: document.querySelector("#best-move").textContent,
       score: document.querySelector("#eval-value").textContent,
       bar: document.querySelector(".eval-white-fill").style.height,
-      arrows: [...document.querySelectorAll(".move-arrow")].map((line) => [line.getAttribute("class"), line.getAttribute("x1"), line.getAttribute("y1")]),
-      candidates: document.querySelector("#candidate-lines").innerText.split("\n").slice(1).join("\n")
+      arrows: [...document.querySelectorAll(".move-arrow")].map((line) => [line.getAttribute("class"), line.getAttribute("x1"), line.getAttribute("y1")])
     }));
-    assert.match(baseline.depth, /Линии 8 ply/);
+    assert.match(baseline.depth, /линии 8 ply/i);
     assert.equal(baseline.best, "e4");
     assert.ok(baseline.arrows.some(([name]) => name.includes("arrow-best")));
     await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emitSnapshot(8, 1));
@@ -142,13 +180,12 @@ try {
       best: document.querySelector("#best-move").textContent,
       score: document.querySelector("#eval-value").textContent,
       bar: document.querySelector(".eval-white-fill").style.height,
-      arrows: [...document.querySelectorAll(".move-arrow")].map((line) => [line.getAttribute("class"), line.getAttribute("x1"), line.getAttribute("y1")]),
-      candidates: document.querySelector("#candidate-lines").innerText.split("\n").slice(1).join("\n")
+      arrows: [...document.querySelectorAll(".move-arrow")].map((line) => [line.getAttribute("class"), line.getAttribute("x1"), line.getAttribute("y1")])
     }));
-    assert.deepEqual(afterPartial, { best: baseline.best, score: baseline.score, bar: baseline.bar, arrows: baseline.arrows, candidates: baseline.candidates }, "partial MultiPV keeps the last coherent snapshot");
+    assert.deepEqual(afterPartial, { best: baseline.best, score: baseline.score, bar: baseline.bar, arrows: baseline.arrows }, "partial MultiPV keeps the last coherent snapshot");
 
     await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emitLine(9, 1));
-    await page.waitForFunction(() => document.querySelector("#analysis-depth")?.textContent.includes("Линии 9 ply"));
+    await page.waitForFunction(() => document.querySelector("#analysis-status")?.textContent.includes("линии 9 ply"));
     assert.equal(await page.locator("#second-slot").innerText(), "", "a deeper stage waits for its own second line");
     assert.equal(await page.locator(".move-arrow.arrow-second").count(), 0, "stale second arrow is not reused at a deeper stage");
 
@@ -156,12 +193,33 @@ try {
     await page.getByRole("button", { name: "Перевернуть доску" }).click();
     const afterFlip = await page.locator(".move-arrow.arrow-best").first().evaluate((el) => [el.getAttribute("x1"), el.getAttribute("y1"), el.getAttribute("x2"), el.getAttribute("y2")]);
     assert.notDeepEqual(afterFlip, beforeFlip, "flipping maps arrow endpoints to the reversed board");
+    await assertArrowMatchesMove(page, ".arrow-best", "e2e4", true);
 
     await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emitSnapshot(40, 10));
     await page.evaluate(() => window.__fakeStockfish.workers.at(-1).finish("e2e4"));
-    await page.getByText(/Анализ завершён · цель 40 ply/).waitFor();
-    assert.match(await page.locator("#analysis-depth").innerText(), /Финал 40 ply/);
+    await page.getByText("Готово · 40 ply", { exact: true }).waitFor();
+    assert.match(await page.locator("#analysis-status").innerText(), /Готово · 40 ply/);
     await page.screenshot({ path: resolve(screenshotDir, "analysis-mobile-390x844-final.png"), fullPage: true });
+
+    const finalScore = await page.locator("#eval-value").innerText();
+    await page.getByRole("button", { name: "Повторить анализ" }).click();
+    await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emitLine(8, 1));
+    await page.waitForFunction(() => document.querySelector("#analysis-status")?.textContent.includes("сохранено 40 ply"));
+    assert.equal(await page.locator("#best-move").innerText(), "e4", "repeat retains the completed move while a new search is shallow");
+    assert.equal(await page.locator("#eval-value").innerText(), finalScore, "repeat cannot regress the displayed evaluation");
+
+    const activeSearch = await page.evaluate(() => ({
+      count: window.__fakeStockfish.workers.length,
+      go: window.__fakeStockfish.workers.at(-1).go.length
+    }));
+    await page.locator('.board-grid [data-square="e2"]').click();
+    await page.locator('.board-grid [data-square="e4"]').click();
+    assert.equal(await page.locator(".move-arrow").count(), 0, "changing position immediately removes stale arrows");
+    await page.waitForFunction((previous) => {
+      const workers = window.__fakeStockfish.workers;
+      return workers.length > previous.count || workers.at(-1).go.length > previous.go;
+    }, activeSearch);
+    assert.equal(await page.locator("#best-move").innerText(), "—", "new position shows no stale prior-position recommendation before its first line");
     await context.close();
   }
 
@@ -184,6 +242,13 @@ try {
     await page.locator('.editor-board [data-square="e2"]').click();
     await page.locator('.editor-board [data-square="e4"]').click();
     assert.equal(await page.locator('.editor-board [data-square="e4"] .piece-svg use').count(), 1, "editor supports two-click move");
+    const requestsBeforeApply = await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length);
+    await page.getByRole("button", { name: "Анализировать" }).click();
+    await page.waitForFunction(() => !document.querySelector(".editor-screen"));
+    await page.waitForFunction((previous) => window.__fakeStockfish.workers.at(-1).go.length > previous,
+      requestsBeforeApply);
+    assert.equal(await page.locator('.board-grid [data-square="e4"] .piece-svg use').count(), 1,
+      "applying the editor position preserves its edited board");
     await context.close();
   }
 
@@ -193,8 +258,22 @@ try {
     await completeSnapshot(page, 12);
     await page.getByRole("button", { name: "Остановить анализ" }).click();
     await page.getByRole("button", { name: "Продолжить" }).waitFor();
-    assert.match(await page.locator("#analysis-status").innerText(), /Частичный результат/);
+    assert.match(await page.locator("#analysis-status").innerText(), /Остановлено/);
     assert.equal(await page.locator("#best-move").innerText(), "e4");
+    const retained = await page.locator("#eval-value").innerText();
+    const searchBeforeResume = await page.evaluate(() => ({
+      count: window.__fakeStockfish.workers.length,
+      go: window.__fakeStockfish.workers.at(-1).go.length
+    }));
+    await page.getByRole("button", { name: "Продолжить" }).click();
+    await page.waitForFunction((previous) => {
+      const workers = window.__fakeStockfish.workers;
+      return workers.length > previous.count || workers.at(-1).go.length > previous.go;
+    }, searchBeforeResume);
+    await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emitLine(8, 1));
+    await page.waitForFunction(() => document.querySelector("#analysis-status")?.textContent.includes("сохранено 12 ply"));
+    assert.equal(await page.locator("#best-move").innerText(), "e4", "resume after partial stop retains the visible higher-depth recommendation");
+    assert.equal(await page.locator("#eval-value").innerText(), retained, "partial resume does not regress the evaluation bar");
     await context.close();
   }
 
@@ -206,7 +285,7 @@ try {
       Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
       document.dispatchEvent(new Event("visibilitychange"));
     });
-    assert.match(await page.locator(".engine-state-text").innerText(), /Пауза в фоне/);
+    assert.match(await page.locator("#analysis-status").innerText(), /На паузе · сохранено 10 ply/);
     assert.equal(await page.locator("#best-move").innerText(), "e4");
     await page.evaluate(() => {
       Object.defineProperty(document, "hidden", { configurable: true, get: () => false });
@@ -214,7 +293,7 @@ try {
     });
     await page.waitForFunction(() => window.__fakeStockfish.workers.at(-1).go.length >= 2);
     assert.equal(await page.locator("#best-move").innerText(), "e4");
-    assert.match(await page.locator("#analysis-depth").innerText(), /Линии 10 ply/);
+    assert.match(await page.locator("#analysis-status").innerText(), /сохранено 10 ply/i);
     await context.close();
   }
 
@@ -252,7 +331,7 @@ try {
     await context.close();
   }
 
-  console.log("Browser E2E passed in " + (pages ? "GitHub Pages base-path" : "root") + " mode: SVG geometry, snapshot stability, final depth, manual stop, visibility resume, flip, editor, mouse/touch and 8 responsive viewports.");
+  console.log("Browser E2E passed in " + (pages ? "GitHub Pages base-path" : "root") + " mode: SVG geometry, staged #1/#2/#3–10, same-depth stability, repeat depth floor, position change, final depth, manual stop, background resume, flip, editor apply, mouse/touch and responsive viewports.");
 } finally {
   await browser.close();
   await server.close();

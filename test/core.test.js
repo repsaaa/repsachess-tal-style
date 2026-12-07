@@ -15,7 +15,6 @@ import {
   positionFromEditor,
   readPrincipalVariation,
   selectStockfishAlternative,
-  classifyStockfishIdea,
   validatePositionFen,
 } from "../src/core.js";
 import { parseInfoLine, UciEngine } from "../src/uciEngine.js";
@@ -261,7 +260,7 @@ test("Full engine failure is surfaced without silently switching engines", () =>
   }
 });
 
-test("chooses the highest ranked safe quiet Stockfish alternative from #3 onward", () => {
+test("chooses the lowest-ranked safe quiet Stockfish alternative from #3 onward", () => {
   const lines = completedLines(40, [40, 35, 18, -30]);
   const selected = selectStockfishAlternative(lines, {
     expectedPvs: 4, positionId: canonicalPositionId(startFen), fen: startFen
@@ -273,20 +272,32 @@ test("chooses the highest ranked safe quiet Stockfish alternative from #3 onward
   assert.equal(selected.pv, lines[2].pv);
 });
 
-test("PV idea labels require a material-confirmed sacrifice or opened slider line", () => {
-  const sacrificeFen = "7k/8/8/8/R6q/8/8/K7 w - - 0 1";
-  const sacrifice = classifyStockfishIdea(sacrificeFen, { pv: "a4c4 h4c4 a1b1" });
-  assert.deepEqual(sacrifice, { type: "sacrifice-in-pv", label: "Жертва в PV", plies: 2 });
+test("selects the most unusual safe candidate in the investigated range, without exceeding safety", () => {
+  const moves = ["e2e4", "d2d4", "g1f3", "c2c4", "b1c3", "g2g3", "e2e3", "d2d3"];
+  const lines = moves.map((uci, index) => ({
+    fen: startFen,
+    positionId: canonicalPositionId(startFen),
+    depth: 32,
+    multipv: index + 1,
+    cp: [40, 35, 34, 32, 30, 27, 24, 20][index],
+    mate: null,
+    wdl: [390, 390, 220],
+    uci,
+    pv: uci + " d7d5",
+    bound: null
+  }));
+  const selected = selectStockfishAlternative(lines, {
+    expectedPvs: lines.length, positionId: canonicalPositionId(startFen), fen: startFen
+  });
+  assert.equal(selected.uci, "d2d3");
+  assert.equal(selected.multipv, 8);
 
-  const equalExchangeFen = "1k5r/8/8/8/R6q/8/8/K7 w - - 0 1";
-  assert.equal(classifyStockfishIdea(equalExchangeFen, { pv: "a4h4 h8h4" }), null,
-    "winning a queen before losing a rook is not described as a sacrifice");
-
-  const preparationFen = "7k/6q1/8/8/8/2P5/8/B3K3 w - - 0 1";
-  const preparation = classifyStockfishIdea(preparationFen, { pv: "c3c4 h8g8 a1g7" });
-  assert.deepEqual(preparation, { type: "preparatory-line", label: "Подготовка линии для взятия по PV", plies: 3 });
-  assert.equal(classifyStockfishIdea(preparationFen, { pv: "c3c4 h8g8 e1d1" }), null,
-    "a quiet move without a later capture along the opened ray gets no tactical label");
+  const unsafeLast = lines.slice(0, 5).map((line, index) => ({
+    ...line, multipv: index + 1, cp: [40, 35, 30, 25, -20][index]
+  }));
+  assert.equal(selectStockfishAlternative(unsafeLast, {
+    expectedPvs: 5, positionId: canonicalPositionId(startFen), fen: startFen
+  }).multipv, 4);
 });
 
 test("mate-ranked alternatives keep mate data and never receive a fabricated cp loss", () => {

@@ -52,7 +52,9 @@ test("publishes one frozen Stockfish line per depth stage and ignores repeated s
   const third = controller.acceptProgressLines(linesAt(5).slice(0, 3), 4);
   assert.equal(third.creative.uci, "g1f3");
   assert.equal(third.creative.multipv, 3);
-  assert.equal(controller.acceptProgressLines(linesAt(5, [3, 2, 1, 0]), 4), null, "later rows at this depth cannot change any published recommendation");
+  const refinement = controller.acceptProgressLines(linesAt(5, [3, 2, 1, 0]), 4);
+  assert.equal(refinement.creative.uci, "c2c4", "complete candidate pool allows one lower-ranked safe refinement");
+  assert.equal(controller.acceptProgressLines(linesAt(5, [-10, -20, -30, -40]), 4), null, "later repeated rows at this depth cannot change the refined result");
   assert.equal(controller.publishedSnapshot.best.cp, 40);
 
   const nextDepth = controller.acceptProgressLines(linesAt(6).slice(0, 1), 4);
@@ -60,6 +62,24 @@ test("publishes one frozen Stockfish line per depth stage and ignores repeated s
   assert.equal(nextDepth.best.uci, "e2e4");
   assert.equal(nextDepth.second, null, "the prior depth's second move is never reused");
   assert.equal(controller.acceptProgressLines(linesAt(4), 4), null, "lower depth is ignored");
+});
+
+test("creative line gets at most one refinement after all investigated candidates arrive", () => {
+  const controller = new AnalysisController({ fen, config: { maxLoss: 50 }, targetDepth: 40 });
+  const scores = [40, 38, 35, 33, 30, 27, 24, 20, 15, 12];
+  const full = linesAt(8, scores);
+  assert.equal(controller.acceptProgressLines(full.slice(0, 1), 10).creative, null);
+  controller.acceptProgressLines(full.slice(0, 2), 10);
+  const early = controller.acceptProgressLines(full.slice(0, 3), 10);
+  assert.equal(early.creative.multipv, 3);
+  for (let count = 4; count < 10; count += 1) {
+    assert.equal(controller.acceptProgressLines(full.slice(0, count), 10), null);
+  }
+  const refined = controller.acceptProgressLines(full, 10);
+  assert.equal(refined.creative.multipv, 10);
+  assert.equal(controller.creativeStageCount, 2);
+  assert.equal(controller.acceptProgressLines(full.map((line) => ({ ...line, cp: line.cp - 10 })), 10), null);
+  assert.equal(controller.publishedSnapshot.creative.multipv, 10);
 });
 
 test("progress ignores mixed-depth, foreign, illegal and bound-only lines", () => {
@@ -71,6 +91,16 @@ test("progress ignores mixed-depth, foreign, illegal and bound-only lines", () =
   const valid = controller.acceptProgressLines(linesAt(7).slice(0, 1), 4);
   assert.equal(valid.best.uci, "e2e4");
   assert.equal(valid.objectiveDepth, 7);
+});
+
+test("rejects stale analysis identifiers on progress and final snapshots", () => {
+  const controller = new AnalysisController({ fen, targetDepth: 40, analysisId: 7 });
+  assert.equal(controller.acceptProgressLines(linesAt(5), 4, 6), null);
+  assert.equal(controller.acceptProgressLines(linesAt(5).map((line) => ({ ...line, analysisId: 6 })), 4, 7), null);
+  assert.equal(controller.progressDepth, 0);
+  assert.equal(controller.acceptObjectiveSnapshot(linesAt(40), 4, 6), false);
+  assert.equal(controller.acceptObjectiveSnapshot(linesAt(40).map((line) => ({ ...line, analysisId: 6 })), 4, 7), false);
+  assert.equal(controller.finalResult, null);
 });
 
 test("an invalid new-depth line cannot erase the last valid publication or break manual stop", () => {
@@ -96,11 +126,11 @@ test("publishes one frozen result with the safe #3+ alternative only at target d
   assert.equal(result.objectiveDepth, 40);
   assert.equal(result.best.uci, "e2e4");
   assert.equal(result.second.uci, "d2d4");
-  assert.equal(result.creative.uci, "g1f3");
-  assert.equal(result.creative.multipv, 3);
-  assert.equal(result.creative.loss, 22);
-  assert.equal(result.creative.cp, result.candidates[2].cp);
-  assert.equal(result.creative.pv, result.candidates[2].pv);
+  assert.equal(result.creative.uci, "c2c4");
+  assert.equal(result.creative.multipv, 4);
+  assert.equal(result.creative.loss, 28);
+  assert.equal(result.creative.cp, result.candidates[3].cp);
+  assert.equal(result.creative.pv, result.candidates[3].pv);
   assert.equal(controller.acceptObjectiveSnapshot(linesAt(41), 4), false);
   assert.equal(controller.finalResult, result);
   assert.equal(Object.isFrozen(result), true);
