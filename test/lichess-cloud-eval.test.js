@@ -15,9 +15,11 @@ const afterE4E5 = () => {
   game.move("e5");
   return game.fen();
 };
-const jsonResponse = (status, data, headers = {}) => ({
+const jsonResponse = (status, data, headers = {}, url = "") => ({
   status,
   ok: status >= 200 && status < 300,
+  url,
+  redirected: false,
   headers: { get: (name) => headers[name] ?? headers[name.toLowerCase()] ?? null },
   json: async () => data
 });
@@ -71,6 +73,29 @@ test("serializes requests so only one Cloud Eval call is active", async () => {
   assert.equal(maxActive, 1);
 });
 
+test("drops queued positions that became stale before their request starts", async () => {
+  let releaseFirst;
+  const requestedFens = [];
+  let current = START;
+  const client = new LichessCloudEvalClient({ fetchImpl: (url) => {
+    const fen = new URL(url).searchParams.get("fen");
+    requestedFens.push(fen);
+    if (requestedFens.length === 1) return new Promise((resolve) => { releaseFirst = () => resolve(jsonResponse(404, {})); });
+    return Promise.resolve(jsonResponse(404, {}));
+  } });
+  const first = client.request(START);
+  const staleFen = afterE4();
+  const stale = client.request(staleFen, { isCurrent: () => current === staleFen });
+  current = afterE4E5();
+  await new Promise((resolve) => setImmediate(resolve));
+  releaseFirst();
+  assert.equal((await first).status, "miss");
+  assert.equal((await stale).status, "stale");
+  assert.deepEqual(requestedFens, [START], "stale queued FEN is not sent");
+  assert.equal((await client.request(staleFen)).status, "miss", "a dropped queue entry does not poison the session cache");
+  assert.equal(requestedFens.length, 2);
+});
+
 test("caches misses and failures without breaking local analysis", async () => {
   let calls = 0;
   const client = new LichessCloudEvalClient({ fetchImpl: async () => {
@@ -81,9 +106,16 @@ test("caches misses and failures without breaking local analysis", async () => {
   assert.equal((await client.request(START)).status, "miss");
   assert.equal(calls, 1);
 
-  const failed = new LichessCloudEvalClient({ fetchImpl: async () => { throw new Error("offline"); } });
+  let failures = 0;
+  const failed = new LichessCloudEvalClient({ fetchImpl: async () => {
+    failures += 1;
+    if (failures === 1) throw new Error("offline");
+    return jsonResponse(404, {});
+  } });
   assert.equal((await failed.request(START)).status, "unavailable");
   assert.equal((await failed.request(START)).status, "unavailable");
+  assert.equal((await failed.retry(START)).status, "miss", "a user-initiated retry may recover a transient failure");
+  assert.equal(failures, 2);
 });
 
 test("a 429 honors a longer server Retry-After and makes no automatic retries", async () => {
@@ -108,6 +140,25 @@ test("a 429 honors a longer server Retry-After and makes no automatic retries", 
   now = 121_001;
   assert.equal((await client.request(afterE4E5())).status, "miss");
   assert.equal(calls, 2);
+  assert.equal((await client.retry(START)).status, "miss", "the original FEN can be retried manually after cooldown");
+  assert.equal(calls, 3);
+});
+
+test("a 429 without an exposed retry header still blocks manual retry for one minute", async () => {
+  let now = 5_000;
+  let calls = 0;
+  const client = new LichessCloudEvalClient({ now: () => now, fetchImpl: async () => {
+    calls += 1;
+    return calls === 1 ? jsonResponse(429, {}) : jsonResponse(404, {});
+  } });
+  const limited = await client.request(START);
+  assert.equal(limited.retryAt, 65_000);
+  now = 64_999;
+  assert.equal((await client.retry(START)).status, "rate-limited");
+  assert.equal(calls, 1);
+  now = 65_000;
+  assert.equal((await client.retry(START)).status, "miss");
+  assert.equal(calls, 2);
 });
 
 test("rejects invalid FEN and malformed or illegal cached lines", async () => {
@@ -129,9 +180,20 @@ test("rejects invalid FEN and malformed or illegal cached lines", async () => {
   assert.equal(calls, 1);
 });
 
-test("formats Lichess white-perspective scores from the side to move", () => {
-  assert.equal(formatCloudEvaluation({ cp: 25, mate: null }, "w"), "+0.25");
-  assert.equal(formatCloudEvaluation({ cp: 25, mate: null }, "b"), "−0.25");
-  assert.equal(formatCloudEvaluation({ cp: null, mate: 3 }, "w"), "M3");
-  assert.equal(formatCloudEvaluation({ cp: null, mate: 3 }, "b"), "−M3");
+test("refuses redirected Cloud Eval responses", async () => {
+  let options;
+  const client = new LichessCloudEvalClient({ fetchImpl: async (url, fetchOptions) => {
+    options = fetchOptions;
+    return { ...jsonResponse(200, { depth: 30, pvs: [{ moves: "e2e4", cp: 10 }] }),
+      redirected: true, url: "https://example.invalid/api/cloud-eval" };
+  } });
+  assert.equal((await client.request(START)).status, "unavailable");
+  assert.equal(options.redirect, "error");
+});
+
+test("formats Lichess scores from White's perspective to match the evaluation bar", () => {
+  assert.equal(formatCloudEvaluation({ cp: 25, mate: null }), "+0.25");
+  assert.equal(formatCloudEvaluation({ cp: 25, mate: null }, "b"), "+0.25", "side-to-move does not invert white POV data");
+  assert.equal(formatCloudEvaluation({ cp: null, mate: 3 }), "M3");
+  assert.equal(formatCloudEvaluation({ cp: null, mate: -3 }, "b"), "−M3");
 });

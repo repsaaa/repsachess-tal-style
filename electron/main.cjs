@@ -90,6 +90,14 @@ async function createWindow() {
   });
 
   const contents = window.webContents;
+  contents.session.webRequest.onBeforeSendHeaders({ urls: ["https://lichess.org/api/cloud-eval*"] }, (details, callback) => {
+    const requestHeaders = { ...details.requestHeaders };
+    for (const header of Object.keys(requestHeaders)) {
+      if (header.toLowerCase() === "user-agent") delete requestHeaders[header];
+    }
+    requestHeaders["User-Agent"] = "repsachess/" + app.getVersion() + " (+https://github.com/repsaaa/repsachess-tal-style)";
+    callback({ requestHeaders });
+  });
   const developmentUrl = process.env.VITE_DEV_SERVER_URL;
   const allowedOrigin = developmentUrl ? new URL(developmentUrl).origin : null;
   contents.setWindowOpenHandler(() => ({ action: "deny" }));

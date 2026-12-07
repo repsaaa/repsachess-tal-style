@@ -79,6 +79,7 @@ button { color: inherit; }
 .move-arrow { fill: none; stroke-width: .075; stroke-linecap: round; opacity: .92; }
 .arrow-best { stroke: var(--blue); }
 .arrow-second { stroke: var(--gray); stroke-dasharray: none; stroke-width: .075; opacity: .94; }
+.arrow-cloud-preview { stroke-dasharray: .10 .075; stroke-width: .07; opacity: .58; }
 .arrow-creative { stroke: var(--violet); stroke-dasharray: none; opacity: .95; }
 .arrow-creative-overlap { stroke-width: .09; opacity: .98; }
 .evaluation-column { position: relative; min-height: 0; align-self: stretch; }
@@ -140,6 +141,7 @@ button { color: inherit; }
 .cloud-preview-line small { min-width: 0; overflow: hidden; color: var(--quiet); text-overflow: ellipsis; white-space: nowrap; }
 .cloud-preview-meta { margin: 7px 0 0; }
 .cloud-preview-note { display: block; margin-top: 7px; }
+.cloud-retry-button { min-height: 32px; margin: 0 0 5px; padding: 0 9px; font-size: 10px; }
 .cloud-setting { margin: 12px 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; }
 .cloud-setting .field-hint { margin-bottom: 0; }
 .history-count { color: var(--muted); font: 10px ui-monospace, monospace; }

@@ -315,7 +315,6 @@ function arrowPoints(uci) {
 
 function arrowSvgContent() {
   const result = displayResult();
-  if (!result) return '<defs></defs>';
   const arrows = [];
   const add = (candidate, className, marker, offset = 0) => {
     const point = arrowPoints(candidate?.uci);
@@ -334,11 +333,20 @@ function arrowSvgContent() {
       '" y2="' + (point.y2 - dy / length * trimEnd + oy) + '" marker-end="url(#' + marker + ')" />'
     );
   };
-  const best = result.best;
-  const second = result.second;
-  const creative = result.creative;
-  if (state.arrowVisibility.best) add(best, "arrow-best", "arrow-blue");
-  if (state.arrowVisibility.second && second?.uci !== best?.uci) add(second, "arrow-second", "arrow-gray");
+  const isCloudPreview = state.modal !== "editor" && state.cloudEvalEnabled &&
+    state.cloudEvalPreview?.status === "hit" && state.cloudEvalPreview.positionId === (() => {
+      try { return canonicalPositionId(currentFen()); } catch { return null; }
+    })();
+  const cloudLines = isCloudPreview ? state.cloudEvalPreview.lines : [];
+  const best = result?.best || cloudLines[0];
+  const second = result?.second || cloudLines[1];
+  const creative = result?.creative;
+  if (state.arrowVisibility.best && best?.uci) {
+    add(best, result?.best ? "arrow-best" : "arrow-best arrow-cloud-preview", "arrow-blue");
+  }
+  if (state.arrowVisibility.second && second?.uci !== best?.uci && second?.uci) {
+    add(second, result?.second ? "arrow-second" : "arrow-second arrow-cloud-preview", "arrow-gray");
+  }
   if (state.arrowVisibility.creative && creative?.uci) {
     const overlaps = creative.uci === best?.uci || creative.uci === second?.uci;
     add(creative, "arrow-creative" + (overlaps ? " arrow-creative-overlap" : ""), "arrow-violet", overlaps ? 0.18 : 0);
@@ -501,36 +509,43 @@ function cloudEvalMarkup() {
   const preview = state.cloudEvalPreview?.positionId === positionId ? state.cloudEvalPreview : null;
   let content = '<p class="cloud-preview-message">Проверяем кэш Lichess…</p>';
   if (preview?.status === "miss") content = '<p class="cloud-preview-message">Для этой позиции сохранённой оценки в кэше нет.</p>';
-  else if (preview?.status === "rate-limited") content = '<p class="cloud-preview-message">Кэш временно ограничил запросы. Локальный анализ продолжается.</p>';
-  else if (preview?.status === "unavailable") content = '<p class="cloud-preview-message">Кэш сейчас недоступен. Локальный анализ продолжается.</p>';
+  else if (preview?.status === "rate-limited") content = '<p class="cloud-preview-message">Кэш временно ограничил запросы. Локальный анализ продолжается.</p>' +
+    '<button class="subtle-button cloud-retry-button" data-action="retry-cloud-eval">Повторить после паузы</button>';
+  else if (preview?.status === "unavailable") content = '<p class="cloud-preview-message">Кэш сейчас недоступен. Локальный анализ продолжается.</p>' +
+    '<button class="subtle-button cloud-retry-button" data-action="retry-cloud-eval">Повторить запрос</button>';
   else if (preview?.status === "hit") {
     content = '<div class="cloud-preview-lines">' + preview.lines.map((line, index) => {
       const continuation = line.moves.slice(1, 5).join(" ");
       return '<div class="cloud-preview-line"><span>' + (index + 1) + '</span><strong>' + escapeHtml(line.moves[0]) +
-        '</strong><span>' + escapeHtml(formatCloudEvaluation(line, preview.sideToMove)) + '</span>' +
+        '</strong><span>' + escapeHtml(formatCloudEvaluation(line)) + '</span>' +
         (continuation ? '<small>' + escapeHtml(continuation) + '</small>' : "") + "</div>";
     }).join("") + '</div><p class="cloud-preview-meta">Глубина кэша: ' + preview.depth + ' ply</p>';
   }
   return '<section class="cloud-preview" aria-label="Предварительная оценка из кэша Lichess"><div class="cloud-preview-heading">' +
     '<strong>Кэш Lichess · предварительно</strong><span>Внешние данные, не рекомендации</span></div>' + content +
-    '<small class="cloud-preview-note">Оценку, подсказки и стрелки формирует только локальный Stockfish.</small></section>';
+    '<small class="cloud-preview-note">Пунктирные синие и серые стрелки — предварительный кэш. Stockfish заменит их своими линиями. Оценки Lichess и шкала показывают преимущество белых; фиолетовый ход выбирается только локально.</small></section>';
 }
 
-function requestCloudPreview(fen, positionId) {
+function requestCloudPreview(fen, positionId, { retry = false } = {}) {
   if (!state.cloudEvalEnabled) {
     state.cloudEvalPreview = null;
-    updateCloudEvalSlot();
+    renderEngineViews();
     return;
   }
   state.cloudEvalPreview = { positionId, status: "loading" };
   updateCloudEvalSlot();
-  void lichessCloudEval.request(fen).then((result) => {
+  const isCurrent = () => {
+    if (!state.cloudEvalEnabled) return false;
+    try { return canonicalPositionId(currentFen()) === positionId; } catch { return false; }
+  };
+  const request = retry ? lichessCloudEval.retry.bind(lichessCloudEval) : lichessCloudEval.request.bind(lichessCloudEval);
+  void request(fen, { isCurrent }).then((result) => {
     if (!state.cloudEvalEnabled) return;
     let activePositionId;
     try { activePositionId = canonicalPositionId(currentFen()); } catch { return; }
     if (activePositionId !== positionId) return;
     state.cloudEvalPreview = { ...result, positionId };
-    updateCloudEvalSlot();
+    renderEngineViews();
   });
 }
 
@@ -585,7 +600,15 @@ function renderEngineViews() {
   const board = rootElement.querySelector(".editor-screen .board-grid") || rootElement.querySelector(".board-grid");
   if (board) {
     let overlay = board.querySelector(".arrow-overlay");
-    const hasVisibleArrow = result && ((state.arrowVisibility.best && result.best?.uci) ||
+    const previewPositionId = state.cloudEvalPreview?.positionId;
+    const hasCurrentCloudPreview = state.modal !== "editor" && state.cloudEvalEnabled &&
+      state.cloudEvalPreview?.status === "hit" && previewPositionId === (() => {
+        try { return canonicalPositionId(currentFen()); } catch { return null; }
+      })();
+    const hasCloudArrow = hasCurrentCloudPreview &&
+      (state.arrowVisibility.best && !result?.best?.uci && state.cloudEvalPreview.lines[0]?.uci ||
+      state.arrowVisibility.second && !result?.second?.uci && state.cloudEvalPreview.lines[1]?.uci);
+    const hasVisibleArrow = hasCloudArrow || result && ((state.arrowVisibility.best && result.best?.uci) ||
       (state.arrowVisibility.second && result.second?.uci) ||
       (state.arrowVisibility.creative && result.creative?.uci));
     const editing = state.modal === "editor" && state.editor;
@@ -685,7 +708,7 @@ function settingsMarkup() {
     '<p class="field-hint">Прогресс отображается во время единого полного анализа позиции.</p>' +
     '<div class="tool-section cloud-setting"><label class="check-option"><input id="cloud-eval-enabled" type="checkbox"' +
       (state.cloudEvalEnabled ? " checked" : "") + '><span>Необязательный кэш Lichess Cloud Eval</span></label>' +
-      '<p class="field-hint">Если включить, FEN позиции будет отправляться в публичный кэш Lichess один раз за сеанс. Его линии показываются отдельно и не влияют на рекомендации Stockfish.</p></div>' +
+      '<p class="field-hint">При включении FEN отправляется в публичный API один раз за позицию. Ответ может дать пунктирные предварительные стрелки; локальный Stockfish заменит их. Веб-браузер использует свой User-Agent, приложения Android и Electron добавляют идентификатор repsachess.</p></div>' +
     '<div class="setting-row"><div><strong>Допустимая потеря</strong><span>Максимальная разница от лучшего хода</span></div>' +
     '<output id="loss-value">' + (state.maxLoss / 100).toFixed(2) + "</output></div>" +
     '<input id="loss-control" type="range" min="0" max="50" step="5" value="' + state.maxLoss + '">' +
@@ -1102,7 +1125,6 @@ function scheduleEditorPreview(delay = 280) {
   }
   const retainedSnapshot = state.latestPublishedSnapshot?.positionId === positionId && state.latestPublishedSnapshot.configKey === configKey
     ? state.latestPublishedSnapshot : null;
-  requestCloudPreview(fen, positionId);
   state.displayedDepthFloor = retainedSnapshot?.objectiveDepth || 0;
   state.analysisController = new AnalysisController({
     analysisId,
@@ -1383,7 +1405,7 @@ function handleAction(action) {
   if (action === "toggle-analysis") return toggleAnalysisPause();
   if (action === "open-editor") return openEditor();
   if (action === "close-modal") {
-    const resumeAnalysis = state.modal === "editor" || state.modal === "settings";
+    const resumeAnalysis = state.modal === "editor";
     state.modal = null;
     state.editor = null;
     return resumeAnalysis ? renderThenAnalyze() : render();
@@ -1397,21 +1419,40 @@ function handleAction(action) {
     return render();
   }
   if (action === "open-settings") {
-    engine.stop();
-    state.analysisId += 1;
     state.menuOpen = false;
     state.modal = "settings";
     return render();
   }
   if (action === "apply-settings") {
+    const previousConfig = JSON.stringify(currentAnalysisConfig());
+    const previousCloudEnabled = state.cloudEvalEnabled;
     state.engineProfile = document.querySelector("#engine-profile")?.value || state.engineProfile;
     state.engineDepth = Number(document.querySelector("#depth-control")?.value || state.engineDepth);
     state.maxLoss = Number(document.querySelector("#loss-control")?.value || state.maxLoss);
     state.cloudEvalEnabled = Boolean(document.querySelector("#cloud-eval-enabled")?.checked);
-    state.cloudEvalPreview = null;
     try { localStorage.setItem("repsachess.cloudEval.enabled", String(state.cloudEvalEnabled)); } catch { /* optional preference */ }
     state.modal = null;
-    renderThenAnalyze();
+    const configurationChanged = previousConfig !== JSON.stringify(currentAnalysisConfig());
+    if (configurationChanged) return renderThenAnalyze();
+    if (previousCloudEnabled !== state.cloudEvalEnabled) {
+      if (state.cloudEvalEnabled) {
+        try {
+          const fen = validatePositionFen(currentFen()).fen();
+          requestCloudPreview(fen, canonicalPositionId(fen));
+        } catch { state.cloudEvalPreview = null; }
+      } else {
+        state.cloudEvalPreview = null;
+      }
+    }
+    render();
+    return;
+  }
+  if (action === "retry-cloud-eval") {
+    if (!state.cloudEvalEnabled) return;
+    try {
+      const fen = validatePositionFen(currentFen()).fen();
+      requestCloudPreview(fen, canonicalPositionId(fen), { retry: true });
+    } catch { /* Current position is invalid; local analysis handles the validation message. */ }
     return;
   }
   if (action === "editor-flip") {
@@ -1627,7 +1668,7 @@ function attachHandlers() {
 
   rootElement.querySelector(".modal-backdrop[data-dismiss='true']")?.addEventListener("click", (event) => {
     if (event.target === event.currentTarget) {
-      const resumeAnalysis = state.modal === "editor" || state.modal === "settings";
+      const resumeAnalysis = state.modal === "editor";
       state.modal = null;
       state.editor = null;
       if (resumeAnalysis) renderThenAnalyze();

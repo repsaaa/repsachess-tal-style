@@ -57,6 +57,8 @@ public final class MainActivity extends Activity {
             });
         }
         WebSettings settings = view.getSettings();
+        settings.setUserAgentString(settings.getUserAgentString() + " repsachess/0.2.12" +
+                " (+https://github.com/repsaaa/repsachess-tal-style)");
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(false);
@@ -88,6 +90,7 @@ public final class MainActivity extends Activity {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView current, WebResourceRequest request) {
                 Uri uri = request.getUrl();
+                if (isLichessCloudEval(uri, request.getMethod())) return null;
                 if (!isAppOrigin(uri)) return forbiddenResponse();
                 String path = uri.getPath();
                 if ("/".equals(path) || "/index.html".equals(path)) {
@@ -132,6 +135,11 @@ public final class MainActivity extends Activity {
 
     private static boolean isAppOrigin(Uri uri) {
         return uri != null && "https".equals(uri.getScheme()) && APP_HOST.equals(uri.getHost()) && uri.getPort() == -1;
+    }
+
+    private static boolean isLichessCloudEval(Uri uri, String method) {
+        return uri != null && "GET".equalsIgnoreCase(method) && "https".equals(uri.getScheme()) &&
+                "lichess.org".equals(uri.getHost()) && uri.getPort() == -1 && "/api/cloud-eval".equals(uri.getPath());
     }
 
     private static WebResourceResponse forbiddenResponse() {

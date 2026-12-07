@@ -63,12 +63,13 @@ export class LichessCloudEvalClient {
     this.now = now;
     this.endpoint = endpoint;
     this.cache = new Map();
+    this.pending = new Set();
     this.queue = [];
     this.active = false;
     this.cooldownUntil = 0;
   }
 
-  request(fen) {
+  request(fen, { isCurrent = () => true } = {}) {
     let normalizedFen;
     let positionId;
     try {
@@ -82,9 +83,27 @@ export class LichessCloudEvalClient {
     let resolveRequest;
     const promise = new Promise((resolve) => { resolveRequest = resolve; });
     this.cache.set(positionId, promise);
-    this.queue.push({ fen: normalizedFen, positionId, resolve: resolveRequest });
+    this.pending.add(positionId);
+    this.queue.push({ fen: normalizedFen, positionId, promise, resolve: resolveRequest, isCurrent });
     void this.drain();
     return promise;
+  }
+
+  retry(fen, options = {}) {
+    let normalizedFen;
+    let positionId;
+    try {
+      normalizedFen = validatePositionFen(fen).fen();
+      positionId = canonicalPositionId(normalizedFen);
+    } catch {
+      return Promise.resolve(Object.freeze({ status: "invalid" }));
+    }
+    if (this.pending.has(positionId)) return this.cache.get(positionId);
+    if (this.now() < this.cooldownUntil) {
+      return Promise.resolve(Object.freeze({ status: "rate-limited", retryAt: this.cooldownUntil }));
+    }
+    this.cache.delete(positionId);
+    return this.request(normalizedFen, options);
   }
 
   async drain() {
@@ -93,11 +112,22 @@ export class LichessCloudEvalClient {
     try {
       while (this.queue.length) {
         const job = this.queue.shift();
+        let current = false;
+        try { current = Boolean(job.isCurrent()); } catch { current = false; }
+        if (!current) {
+          if (this.cache.get(job.positionId) === job.promise) this.cache.delete(job.positionId);
+          this.pending.delete(job.positionId);
+          job.resolve(Object.freeze({ status: "stale" }));
+          continue;
+        }
         if (this.now() < this.cooldownUntil) {
+          this.pending.delete(job.positionId);
           job.resolve(Object.freeze({ status: "rate-limited", retryAt: this.cooldownUntil }));
           continue;
         }
-        job.resolve(await this.fetchPosition(job));
+        const result = await this.fetchPosition(job);
+        this.pending.delete(job.positionId);
+        job.resolve(result);
       }
     } finally {
       this.active = false;
@@ -115,8 +145,12 @@ export class LichessCloudEvalClient {
       const response = await this.fetchImpl(url, {
         method: "GET",
         headers: { Accept: "application/json" },
+        redirect: "error",
         signal: AbortSignal.timeout(10_000)
       });
+      if (response.redirected || (response.url && response.url !== url.href)) {
+        return Object.freeze({ status: "unavailable" });
+      }
       if (response.status === 404) return Object.freeze({ status: "miss" });
       if (response.status === 429) {
         this.cooldownUntil = this.now() + retryDelayMs(response.headers, this.now());
@@ -146,15 +180,14 @@ export class LichessCloudEvalClient {
   }
 }
 
-export function formatCloudEvaluation(line, sideToMove) {
+export function formatCloudEvaluation(line) {
   if (!line) return "—";
-  const perspective = sideToMove === "b" ? -1 : 1;
   if (Number.isInteger(line.mate)) {
-    const mate = line.mate * perspective;
+    const mate = line.mate;
     return mate > 0 ? "M" + mate : "−M" + Math.abs(mate);
   }
   if (!Number.isInteger(line.cp)) return "—";
-  const cp = line.cp * perspective;
+  const cp = line.cp;
   const pawns = (Math.abs(cp) / 100).toFixed(2);
   return cp > 0 ? "+" + pawns : cp < 0 ? "−" + pawns : "0.00";
 }

@@ -345,6 +345,7 @@ try {
   // Cloud Eval is opt-in and displayed only in its own preview; it cannot set local moves or arrows.
   {
     const { context, page } = await newPage({ width: 390, height: 844 }, { serviceWorkers: "block" });
+    const activeSearches = await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length);
     const cloudRequests = [];
     await context.route("https://lichess.org/api/cloud-eval**", async (route) => {
       const requestUrl = new URL(route.request().url());
@@ -365,12 +366,22 @@ try {
     await page.locator(".cloud-preview-line strong").first().waitFor();
     assert.equal(await page.locator(".cloud-preview-line strong").first().innerText(), "d4");
     assert.equal(await page.locator("#best-move").innerText(), "—", "cloud candidate does not become a Stockfish recommendation");
-    assert.equal(await page.locator(".move-arrow").count(), 0, "cloud candidate does not draw recommendation arrows");
+    assert.equal(await page.locator(".move-arrow.arrow-cloud-preview").count(), 2,
+      "cached lines are visibly provisional until local Stockfish responds");
     assert.equal(cloudRequests.length, 1);
     assert.equal(cloudRequests[0].multiPv, "3");
+    assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length), activeSearches,
+      "enabling Cloud Eval does not stop or restart Stockfish");
+    assert.equal(await page.locator(".move-arrow.arrow-cloud-preview").count(), 2,
+      "cached first and second lines appear as temporary blue and gray arrows");
+    assert.equal(await page.locator(".move-arrow.arrow-creative").count(), 0,
+      "Cloud Eval never creates a purple creative arrow");
 
     await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emitSnapshot(8, 10));
     await page.waitForFunction(() => document.querySelector("#best-move")?.textContent === "e4");
+    assert.equal(await page.locator(".move-arrow.arrow-cloud-preview").count(), 0,
+      "local Stockfish arrows replace provisional Cloud Eval arrows");
+    assert.ok(await page.locator(".move-arrow.arrow-best").count() > 0);
     for (let depth = 9; depth <= 12; depth += 1) {
       await page.evaluate((value) => window.__fakeStockfish.workers.at(-1).emitSnapshot(value, 10), depth);
     }
@@ -378,10 +389,13 @@ try {
 
     await page.getByRole("button", { name: "Меню" }).click();
     await page.getByRole("button", { name: "Настройки анализа" }).click();
+    const runningSearches = await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length);
     await page.getByRole("checkbox", { name: /необязательный кэш lichess cloud eval/i }).check();
     await page.getByRole("button", { name: "Сохранить настройки" }).click();
     await page.waitForTimeout(100);
     assert.equal(cloudRequests.length, 1, "reanalysis of the same FEN reuses the session cache");
+    assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length), runningSearches,
+      "opening and closing settings without engine changes does not restart the analysis");
 
     assert.equal(await page.locator(".cloud-preview-line strong").first().innerText(), "d4");
     assert.equal(await page.locator("#best-move").innerText(), "e4", "local Stockfish independently owns the blue recommendation");
@@ -401,7 +415,7 @@ try {
       return { board: [board.width, board.height], scrollWidth: document.documentElement.scrollWidth, viewportWidth: innerWidth };
     });
     assert.ok(Math.abs(dimensions.board[0] - dimensions.board[1]) <= 1,
-      "square board at " + viewport.width + "x" + viewport.height);
+      "square board at " + viewport.width + "x" + viewport.height + " (" + dimensions.board.join("×") + ")");
     assert.ok(dimensions.scrollWidth <= dimensions.viewportWidth,
       "no horizontal overflow at " + viewport.width + "x" + viewport.height);
     if (viewport.width === 844) {
