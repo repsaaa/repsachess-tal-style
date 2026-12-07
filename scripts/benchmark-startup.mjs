@@ -3,6 +3,7 @@ import { preview } from "vite";
 
 const electronMode = process.argv.includes("--electron");
 const pagesMode = process.argv.includes("--pages");
+const cloudHitMode = process.argv.includes("--cloud-hit");
 const waitMs = Number(process.argv.find((argument) => argument.startsWith("--wait-ms="))?.split("=")[1]) || 60000;
 let server;
 let browser;
@@ -11,6 +12,17 @@ let page;
 let context;
 const wasmRequests = [];
 const wasmRequestStarts = new WeakMap();
+
+const installCloudHitRoute = async (target) => {
+  await target.route("https://lichess.org/api/cloud-eval**", async (route) => {
+    const url = new URL(route.request().url());
+    const moves = ["e2e4 e7e5", "d2d4 d7d5", "g1f3 d7d5", "c2c4 e7e5", "b1c3 d7d5",
+      "g2g3 e7e5", "e2e3 d7d5", "d2d3 e7e5", "b2b3 d7d5", "g2g4 d7d5"];
+    await route.fulfill({ status: 200, headers: { "Access-Control-Allow-Origin": "*", "Content-Type": "application/json" },
+      body: JSON.stringify({ fen: url.searchParams.get("fen"), depth: 30, knodes: 10000,
+        pvs: moves.map((line, index) => ({ moves: line, cp: 30 - index, wdl: [300, 400, 300] })) }) });
+  });
+};
 
 const workerProbe = () => {
   const NativeWorker = window.Worker;
@@ -87,46 +99,68 @@ try {
     });
     page = await context.newPage();
     await page.addInitScript(workerProbe);
+    if (cloudHitMode) await installCloudHitRoute(page);
     await page.goto("http://127.0.0.1:" + server.httpServer.address().port + basePath, { waitUntil: "domcontentloaded" });
   }
 
-  const sawResultInInitialWait = await page.waitForFunction(() =>
-    performance.getEntriesByName("repsachess:analysis-complete").length > 0,
-  null, { timeout: 3000 }).then(() => true).catch(() => false);
-  const sawResultEventually = sawResultInInitialWait || await page.waitForFunction(() =>
-    performance.getEntriesByName("repsachess:analysis-complete").length > 0,
-  null, { timeout: waitMs }).then(() => true).catch(() => false);
+  async function measureStartup(label) {
+    const requestStart = wasmRequests.length;
+    const sawResultInInitialWait = await page.waitForFunction(() =>
+      performance.getEntriesByName("repsachess:analysis-complete").length > 0,
+    null, { timeout: 3000 }).then(() => true).catch(() => false);
+    const resultObserved = sawResultInInitialWait || await page.waitForFunction(() =>
+      performance.getEntriesByName("repsachess:analysis-complete").length > 0,
+    null, { timeout: waitMs }).then(() => true).catch(() => false);
 
-  const report = await page.evaluate(() => {
-    const mark = (name) => performance.getEntriesByName("repsachess:" + name).at(0)?.startTime ?? null;
-    const wasm = performance.getEntriesByType("resource")
-      .filter((entry) => entry.name.endsWith("stockfish-19-single.wasm"))
-      .map((entry) => ({ startMs: Math.round(entry.startTime), endMs: Math.round(entry.responseEnd), durationMs: Math.round(entry.duration), transferBytes: entry.transferSize || null }))
-      .at(-1) || null;
+    const report = await page.evaluate(() => {
+      const mark = (name) => performance.getEntriesByName("repsachess:" + name).at(0)?.startTime ?? null;
+      const wasm = performance.getEntriesByType("resource")
+        .filter((entry) => entry.name.endsWith("stockfish-19-single.wasm"))
+        .map((entry) => ({ startMs: Math.round(entry.startTime), endMs: Math.round(entry.responseEnd), durationMs: Math.round(entry.duration), transferBytes: entry.transferSize || null }))
+        .at(-1) || null;
+      return {
+        page: location.href,
+        isolated: crossOriginIsolated,
+        hardwareConcurrency: navigator.hardwareConcurrency,
+        deviceMemoryGiB: navigator.deviceMemory ?? null,
+        uciReadyMs: Math.round(mark("engine-ready") ?? NaN),
+        searchStartMs: Math.round(mark("search-start") ?? NaN),
+        firstPv1Ms: Math.round(mark("first-valid-line") ?? NaN),
+        firstPv123Ms: Math.round(mark("first-valid-pv-1-to-3") ?? NaN),
+        firstSafeThreeRecommendationsMs: Math.round(mark("first-safe-three-recommendations") ?? NaN),
+        firstVisibleSafeThreeArrowsMs: mark("first-visible-safe-three-arrows"),
+        analysisCompleteMs: mark("analysis-complete"),
+        resultSource: document.querySelector("#best-eval")?.textContent || "",
+        cacheStatus: document.querySelector(".cloud-preview-message")?.textContent || "",
+        wasm,
+        workerOptions: window.__repsachessBench?.options || null,
+        go: window.__repsachessBench?.go || null,
+        status: document.querySelector("#eval-state")?.textContent || "",
+        best: document.querySelector("#best-move")?.textContent || "",
+        second: document.querySelector("#second-slot")?.textContent || "",
+        creative: document.querySelector("#creative-slot")?.textContent || "",
+        arrows: document.querySelectorAll(".move-arrow.arrow-best, .move-arrow.arrow-second, .move-arrow.arrow-creative").length
+      };
+    });
     return {
-      page: location.href,
-      isolated: crossOriginIsolated,
-      hardwareConcurrency: navigator.hardwareConcurrency,
-      deviceMemoryGiB: navigator.deviceMemory ?? null,
-      uciReadyMs: Math.round(mark("engine-ready") ?? NaN),
-      searchStartMs: Math.round(mark("search-start") ?? NaN),
-      firstPv1Ms: Math.round(mark("first-valid-line") ?? NaN),
-      firstPv123Ms: Math.round(mark("first-valid-pv-1-to-3") ?? NaN),
-      firstSafeThreeRecommendationsMs: Math.round(mark("first-safe-three-recommendations") ?? NaN),
-      firstVisibleSafeThreeArrowsMs: mark("first-visible-safe-three-arrows"),
-      analysisCompleteMs: mark("analysis-complete"),
-      wasm,
-      workerOptions: window.__repsachessBench?.options || null,
-      go: window.__repsachessBench?.go || null,
-      status: document.querySelector("#eval-state")?.textContent || "",
-      best: document.querySelector("#best-move")?.textContent || "",
-      second: document.querySelector("#second-slot")?.textContent || "",
-      creative: document.querySelector("#creative-slot")?.textContent || "",
-      arrows: document.querySelectorAll(".move-arrow.arrow-best, .move-arrow.arrow-second, .move-arrow.arrow-creative").length
+      run: label,
+      firstResultWithin3s: report.analysisCompleteMs !== null && report.analysisCompleteMs <= 3000,
+      resultObserved,
+      wasmRequests: wasmRequests.slice(requestStart),
+      ...report
     };
-  });
-  const firstResultWithin3s = report.analysisCompleteMs !== null && report.analysisCompleteMs <= 3000;
-  console.log(JSON.stringify({ mode: electronMode ? "Electron app" : pagesMode ? "PWA Pages-path preview" : "PWA root preview", firstResultWithin3s, resultObserved: sawResultEventually, wasmRequests, ...report }, null, 2));
+  }
+
+  const cold = await measureStartup("cold");
+  if (electronMode && cloudHitMode) await installCloudHitRoute(page);
+  if (electronMode) await page.addInitScript(workerProbe);
+  await page.reload({ waitUntil: "domcontentloaded" });
+  const repeat = await measureStartup("repeat");
+  console.log(JSON.stringify({
+    mode: (electronMode ? "Electron app" : pagesMode ? "PWA Pages-path preview" : "PWA root preview") + (cloudHitMode ? " (mock Cloud Eval hit)" : ""),
+    cold,
+    repeat
+  }, null, 2));
 } finally {
   await browser?.close();
   await electronApp?.close();

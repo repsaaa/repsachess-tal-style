@@ -118,6 +118,14 @@ test("caches misses and failures without breaking local analysis", async () => {
   assert.equal(failures, 2);
 });
 
+test("Cloud Eval timeout resolves as unavailable so the caller can fall back locally", async () => {
+  const client = new LichessCloudEvalClient({ timeoutMs: 5, fetchImpl: (_url, { signal }) => new Promise((_resolve, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  }) });
+  const result = await client.request(START);
+  assert.equal(result.status, "unavailable");
+});
+
 test("a 429 honors a longer server Retry-After and makes no automatic retries", async () => {
   let now = 1_000;
   let calls = 0;
@@ -201,7 +209,7 @@ test("formats Lichess scores from White's perspective to match the evaluation ba
 test("cloud evaluations preserve PV rank and convert white score to UCI side-to-move perspective", async () => {
   const client = new LichessCloudEvalClient({ fetchImpl: async (url) => jsonResponse(200, {
     fen: afterE4(), depth: 24, pvs: [
-      { moves: "d7d5 d2d4", cp: -32 },
+      { moves: "d7d5 d2d4", cp: -32, wdl: [700, 200, 100] },
       { moves: "g8f6 d2d4", cp: -35 },
       { moves: "e7e5 d2d4", cp: -40 }
     ]
@@ -211,6 +219,7 @@ test("cloud evaluations preserve PV rank and convert white score to UCI side-to-
   assert.deepEqual(snapshot.map((line) => [line.depth, line.multipv, line.uci, line.cp]), [
     [24, 1, "d7d5", 32], [24, 2, "g8f6", 35], [24, 3, "e7e5", 40]
   ]);
+  assert.deepEqual(snapshot[0].wdl, [100, 200, 700], "Cloud WDL is converted to the side-to-move perspective for the shared scale");
   assert.equal(cloudResultAsMultiPvSnapshot({ ...result, lines: result.lines.slice(0, 2) }, afterE4()), null,
     "two cached lines cannot be promoted into a three-line recommendation set");
 });

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { Chess } from "chess.js";
 import {
   canonicalPositionId,
+  evaluationBarFill,
   evaluationBarAnchor,
   evaluationSafetyLimit,
   evaluationLoss,
@@ -57,6 +58,7 @@ test("formats centipawn and mate evaluations from the side-to-move perspective",
   assert.equal(formatEvaluation({ mate: 3 }), "M3");
   assert.equal(formatEvaluation({ mate: -4 }), "−M4");
   assert.equal(formatEvaluation({ cp: 82 }, "b"), "−0.82");
+  assert.equal(formatEvaluation({ cp: -82 }, "b"), "+0.82", "all displayed scores resolve to White's perspective");
   assert.equal(formatEvaluation({ mate: 3 }, "b"), "−M3");
   assert.equal(formatEvaluation({ mate: -4 }, "b"), "M4");
   assert.equal(formatEvaluation({ cp: null, mate: null }), "—");
@@ -65,6 +67,18 @@ test("formats centipawn and mate evaluations from the side-to-move perspective",
 test("orients the white evaluation region toward white's side after flipping the board", () => {
   assert.equal(evaluationBarAnchor(false), "bottom");
   assert.equal(evaluationBarAnchor(true), "top");
+});
+
+test("evaluation scale uses WDL only, handles side to move and stays neutral when WDL is absent", () => {
+  const whiteAdvantageFromSideToMove = { cp: 700, mate: null, wdl: [700, 200, 100] };
+  assert.ok(Math.abs(evaluationBarFill(whiteAdvantageFromSideToMove, "w") - 77.6) < 1e-9);
+  assert.ok(Math.abs(evaluationBarFill(whiteAdvantageFromSideToMove, "b") - 22.4) < 1e-9);
+  assert.equal(evaluationBarFill({ cp: 700, mate: null }, "w"), null,
+    "Cloud Eval without WDL has no invented centipawn-to-probability conversion");
+  assert.equal(evaluationBarFill({ mate: 3, cp: null }, "w"), null,
+    "mate text does not fabricate a probability if WDL was not supplied");
+  assert.equal(evaluationBarAnchor(true), "top", "flipping only changes the visual anchor");
+  assert.equal(evaluationBarAnchor(false), "bottom");
 });
 
 test("mate evaluations never become centipawn loss and display the actual mate transition", () => {

@@ -2,6 +2,7 @@ import { Chess } from "chess.js";
 import {
   START_FEN,
   canonicalPositionId,
+  evaluationBarFill,
   evaluationBarAnchor,
   formatEvaluation,
   groupMoveHistory,
@@ -37,12 +38,9 @@ function markStartupOnce(name) {
 }
 markStartupOnce("app-boot");
 engine.onProgress = (progress) => {
-  if (!progress || state.finalResult) return;
-  if (progress.ready === true) markStartupOnce("engine-ready");
-  if (progress.ready !== true) return;
-  state.engineStatus = progress.ready === true
-    ? "Stockfish 19 Full загружен · запуск первого поиска"
-    : "Загрузка Stockfish 19 Full · " + percent + "%";
+  if (progress?.ready !== true || state.finalResult) return;
+  markStartupOnce("engine-ready");
+  state.engineStatus = "Stockfish 19 Full загружен · запуск первого поиска";
   renderEngineViews();
 };
 let toastTimer;
@@ -67,7 +65,7 @@ let state = {
   engineStatus: "Загрузка Stockfish",
   maxLoss: 50,
   cloudEvalEnabled: (() => {
-    try { return localStorage.getItem("repsachess.cloudEval.enabled") === "true"; } catch { return false; }
+    try { return localStorage.getItem("repsachess.cloudEval.enabled") !== "false"; } catch { return true; }
   })(),
   cloudEvalPreview: null,
   candidates: [],
@@ -240,30 +238,18 @@ function currentPath() {
   return path.reverse();
 }
 
-function scoreForWhite(candidate, sideToMove) {
-  if (!candidate) return 0;
-  if (candidate.mate !== undefined && candidate.mate !== null) {
-    const value = candidate.mate > 0 ? 1200 : -1200;
-    return sideToMove === "w" ? value : -value;
-  }
-  return sideToMove === "w" ? Number(candidate.cp || 0) : -Number(candidate.cp || 0);
-}
-
 function scoreToHeight(candidate) {
-  if (!candidate) return 50;
   let turn;
   try { turn = new Chess(analysisFen()).turn(); } catch { return 50; }
-  if (Array.isArray(candidate?.wdl) && candidate.wdl.length === 3) {
-    const [wins, draws, losses] = candidate.wdl.map(Number);
-    const total = wins + draws + losses;
-    if (Number.isFinite(total) && total > 0) {
-      const expectedForSideToMove = (wins + draws / 2) / total;
-      const expectedForWhite = turn === "w" ? expectedForSideToMove : 1 - expectedForSideToMove;
-      return Math.max(4, Math.min(96, 4 + expectedForWhite * 92));
-    }
-  }
-  const cp = scoreForWhite(candidate, turn);
-  return Math.max(4, Math.min(96, 50 + cp / 18));
+  return evaluationBarFill(candidate, turn) ?? 50;
+}
+
+function evaluationBarHasWdl(candidate, turn) {
+  return evaluationBarFill(candidate, turn) !== null;
+}
+
+function principalVariationText(candidate, fen = analysisFen()) {
+  return candidate?.pv ? readPrincipalVariation(fen, candidate.pv).slice(0, 4).join(" ") : "";
 }
 
 function arrowPoints(uci) {
@@ -441,9 +427,11 @@ function renderMoveHistory() {
 function secondRecommendationMarkup() {
   const result = displayResult();
   if (!result?.second?.uci) return "";
+  const continuation = principalVariationText(result.second);
   return '<div class="recommendation-item second-item"><span class="recommendation-label"><span class="legend-dot gray-dot"></span>Второй ход</span>' +
     '<strong class="recommendation-move">' + escapeHtml(moveSan(analysisFen(), result.second.uci)) + "</strong>" +
-    '<span class="recommendation-eval">' + escapeHtml(formatEvaluation(result.second, new Chess(analysisFen()).turn())) + " · " + evaluationSourceLabel(result) + "</span></div>";
+    '<span class="recommendation-eval">' + escapeHtml(formatEvaluation(result.second, new Chess(analysisFen()).turn())) + " · " + evaluationSourceLabel(result) + "</span>" +
+    (continuation ? '<span class="recommendation-line" aria-label="Линия второго хода">' + escapeHtml(continuation) + "</span>" : "") + "</div>";
 }
 
 function creativeRecommendationMarkup() {
@@ -455,12 +443,35 @@ function creativeRecommendationMarkup() {
   }
   const move = moveSan(analysisFen(), candidate.uci);
   const sideToMove = new Chess(analysisFen()).turn();
-  const continuation = readPrincipalVariation(analysisFen(), candidate.pv).slice(1, 4).join(" ");
+  const continuation = principalVariationText(candidate);
   return '<div class="recommendation-item creative-item"><span class="recommendation-label"><span class="legend-dot violet-dot"></span>' +
     "Творческий ход</span>" +
     '<strong class="recommendation-move">' + escapeHtml(move) + "</strong>" +
     '<span class="recommendation-eval">' + escapeHtml(formatEvaluation(candidate, sideToMove)) +
-    " · " + evaluationSourceLabel(result) + (continuation ? " · " + escapeHtml(continuation) : "") + "</span></div>";
+    " · " + evaluationSourceLabel(result) + "</span>" +
+    (continuation ? '<span class="recommendation-line" aria-label="Линия творческого хода">' + escapeHtml(continuation) + "</span>" : "") + "</div>";
+}
+
+function bestContinuationMarkup(result) {
+  const continuation = principalVariationText(result?.best);
+  return continuation
+    ? '<span class="recommendation-line" id="best-line" aria-label="Линия лучшего хода">' + escapeHtml(continuation) + "</span>"
+    : '<span class="recommendation-line" id="best-line"></span>';
+}
+
+function editorAnalysisMarkup() {
+  const result = displayResult();
+  let turn = "w";
+  try { turn = new Chess(analysisFen()).turn(); } catch { /* Invalid drafts keep the editor usable. */ }
+  return '<section class="editor-analysis-card recommendation-card" aria-label="Рекомендации текущей позиции">' +
+    '<div class="panel-heading"><h2>Подсказки позиции</h2><span class="eval-state">' +
+    (result ? evaluationBarHasWdl(result.best, turn) ? "Шкала WDL" : "Шкала нейтральная · WDL нет" : "Ожидаем расчёт") + "</span></div>" +
+    '<div class="recommendation-item best-item"><span class="recommendation-label"><span class="legend-dot blue-dot"></span>Лучший ход</span>' +
+    '<strong class="recommendation-move" id="editor-best-move">' + escapeHtml(result?.best?.uci ? moveSan(analysisFen(), result.best.uci) : "—") + "</strong>" +
+    '<span class="recommendation-eval" id="editor-best-eval">' + escapeHtml(formatEvaluation(result?.best, turn)) + " · " + evaluationSourceLabel(result) + "</span>" +
+    '<span class="recommendation-line" id="editor-best-line">' + escapeHtml(principalVariationText(result?.best)) + "</span></div>" +
+    '<div id="editor-second-slot">' + secondRecommendationMarkup() + "</div>" +
+    '<div id="editor-creative-slot">' + creativeRecommendationMarkup() + "</div></section>";
 }
 
 function cloudEvalMarkup() {
@@ -541,11 +552,19 @@ function renderEngineViews() {
   const evalBar = rootElement.querySelector(".evaluation-bar");
   if (evalBar) {
     evalBar.classList.toggle("eval-pending", !result);
-    evalBar.setAttribute("aria-label", result ? "Оценка · " + evaluationSourceLabel(result) : "Ожидаем оценку");
+    const hasWdl = Boolean(result && evaluationBarHasWdl(result.best, game.turn()));
+    evalBar.classList.toggle("eval-wdl-missing", Boolean(result && !hasWdl));
+    const source = result?.source === "lichess-cloud-eval" ? "Lichess Cloud Eval" : "Stockfish";
+    evalBar.setAttribute("aria-label", !result ? "Ожидаем оценку" : hasWdl
+      ? "Шкала ожидаемого результата · WDL " + source
+      : "WDL недоступен · шкала нейтральная; числовая оценка " + formatEvaluation(result.best, game.turn()));
+    evalBar.title = !result ? "Ожидаем оценку" : hasWdl
+      ? "Ожидаемый результат по WDL · " + source
+      : "WDL не передан; шкала нейтральная. Числовая оценка остаётся оценкой " + source;
   }
   const evalState = rootElement.querySelector("#eval-state");
   if (evalState) evalState.textContent = result
-    ? result.source === "lichess-cloud-eval" ? "Кэш Lichess" : "Итог Stockfish"
+    ? evaluationBarHasWdl(result.best, game.turn()) ? "WDL · " + (result.source === "lichess-cloud-eval" ? "Lichess" : "Stockfish") : "WDL нет · шкала нейтральная"
     : "Ожидаем расчёт";
 
   const board = rootElement.querySelector(".editor-screen .board-grid") || rootElement.querySelector(".board-grid");
@@ -567,13 +586,25 @@ function renderEngineViews() {
   if (bestMove) bestMove.textContent = result?.best?.uci ? moveSan(analysisFen(), result.best.uci) : "—";
   const bestEval = rootElement.querySelector("#best-eval");
   if (bestEval) bestEval.textContent = (result ? formatEvaluation(result.best, game.turn()) : "—") + " · " + evaluationSourceLabel(result);
+  const bestLine = rootElement.querySelector("#best-line");
+  if (bestLine) bestLine.textContent = principalVariationText(result?.best);
+  const editorBestMove = rootElement.querySelector("#editor-best-move");
+  if (editorBestMove) editorBestMove.textContent = result?.best?.uci ? moveSan(analysisFen(), result.best.uci) : "—";
+  const editorBestEval = rootElement.querySelector("#editor-best-eval");
+  if (editorBestEval) editorBestEval.textContent = (result ? formatEvaluation(result.best, game.turn()) : "—") + " · " + evaluationSourceLabel(result);
+  const editorBestLine = rootElement.querySelector("#editor-best-line");
+  if (editorBestLine) editorBestLine.textContent = principalVariationText(result?.best);
   const secondSlot = rootElement.querySelector("#second-slot");
   if (secondSlot) secondSlot.innerHTML = secondRecommendationMarkup();
+  const editorSecondSlot = rootElement.querySelector("#editor-second-slot");
+  if (editorSecondSlot) editorSecondSlot.innerHTML = secondRecommendationMarkup();
   const engineWaitSlot = rootElement.querySelector("#engine-wait-slot");
   if (engineWaitSlot) engineWaitSlot.innerHTML = engineWaitingMarkup();
   updateCloudEvalSlot();
   const creativeSlot = rootElement.querySelector("#creative-slot");
   if (creativeSlot) creativeSlot.innerHTML = creativeRecommendationMarkup();
+  const editorCreativeSlot = rootElement.querySelector("#editor-creative-slot");
+  if (editorCreativeSlot) editorCreativeSlot.innerHTML = creativeRecommendationMarkup();
   const analysisButton = rootElement.querySelector("[data-action='toggle-analysis']");
   if (analysisButton) {
     if (state.finalResult && !state.finalResult.partial) analysisButton.remove();
@@ -630,7 +661,8 @@ function editorMarkup() {
     '<button class="subtle-button" data-action="editor-flip">Перевернуть</button>' +
     '<button class="subtle-button" data-action="editor-clear">Очистить</button>' +
     '<button class="subtle-button" data-action="editor-reset">Начальная позиция</button></div>' +
-    '<div class="editor-preview-state" id="editor-preview-state" role="status">' + escapeHtml(editor.status || (editor.preview ? "Предпросмотр анализа включён." : "Предпросмотр анализа выключен.")) + "</div></section>" +
+    '<div class="editor-preview-state" id="editor-preview-state" role="status">' + escapeHtml(editor.status || (editor.preview ? "Предпросмотр анализа включён." : "Предпросмотр анализа выключен.")) + "</div>" +
+    editorAnalysisMarkup() + "</section>" +
     '<aside class="editor-tools">' +
     '<div class="tool-section"><h3>Очередь хода</h3><div class="segmented">' +
     '<button data-turn="w" class="' + (editor.turn === "w" ? "active" : "") + '">Ход белых</button>' +
@@ -655,8 +687,8 @@ function settingsMarkup() {
     '<div class="setting-row"><div><strong>Stockfish 19 Full</strong><span>Один расчёт · глубина 5 ply · MultiPV до 10</span></div></div>' +
     '<p class="field-hint">Результаты публикуются один раз после полного согласованного снимка.</p>' +
     '<div class="tool-section cloud-setting"><label class="check-option"><input id="cloud-eval-enabled" type="checkbox"' +
-      (state.cloudEvalEnabled ? " checked" : "") + '><span>Необязательный кэш Lichess Cloud Eval</span></label>' +
-      '<p class="field-hint">По умолчанию отключено. При включении FEN отправляется в публичный API один раз на позицию. Только полный набор из трёх валидных легальных линий с безопасной третьей альтернативой заменяет локальный расчёт. Иначе выполняется один локальный поиск Stockfish Full на глубине 5 ply. В браузерной PWA нельзя задать User-Agent через fetch, поэтому Lichess может ограничить запрос. Черновики редактора не отправляются.</p></div>' +
+      (state.cloudEvalEnabled ? " checked" : "") + '><span>Сначала проверять кэш Lichess Cloud Eval</span></label>' +
+      '<p class="field-hint">Включено по умолчанию. Для каждой зафиксированной позиции отправляется только FEN и параметры запроса, без истории партии или личных данных. При полном наборе из трёх валидных легальных линий и безопасной третьей альтернативе кэш заменяет локальный поиск. При промахе, таймауте, 429 или недоступности сразу запускается Stockfish Full на глубине 5 ply. Браузерная PWA не может задавать User-Agent через fetch, поэтому Lichess может ограничивать прямые запросы; локальный анализ остаётся доступен. Черновики редактора не отправляются.</p></div>' +
     '<div class="setting-row"><div><strong>Допустимая потеря</strong><span>Максимальная разница от лучшего хода</span></div>' +
     '<output id="loss-value">' + (state.maxLoss / 100).toFixed(2) + "</output></div>" +
     '<input id="loss-control" type="range" min="0" max="50" step="5" value="' + state.maxLoss + '">' +
@@ -737,6 +769,7 @@ function render() {
   const turn = game.turn() === "w" ? "Ход белых" : "Ход чёрных";
   const height = result ? scoreToHeight(result.best) : 50;
   const sideToMove = game.turn();
+  const hasWdl = Boolean(result && evaluationBarHasWdl(result.best, sideToMove));
   const evalText = result ? formatEvaluation(result.best, currentGame().turn()) : "—";
   const path = currentPath();
   const branches = state.current.children;
@@ -745,7 +778,9 @@ function render() {
   rootElement.innerHTML = [
     '<main class="app-shell">',
     '<header class="topbar"><a class="brand" href="' + APP_BASE_PATH + '" aria-label="repsachess — главная"><span class="brand-mark">r</span><span class="brand-word">repsachess</span><span class="brand-sub">АНАЛИЗ</span></a>',
-    '<div class="top-actions"><span class="online-badge"><span class="status-led"></span>Локально</span>',
+    '<div class="top-actions"><span class="online-badge" title="' + (state.cloudEvalEnabled
+      ? "Автоматическая проверка публичного кэша Lichess; при промахе используется локальный Stockfish"
+      : "Локальный анализ Stockfish") + '"><span class="status-led"></span>' + (state.cloudEvalEnabled ? "Lichess · Stockfish" : "Локально") + "</span>",
     '<button class="subtle-button header-button" data-action="open-editor">Создать позицию</button>',
     '<button class="icon-button flip-header" data-action="flip" aria-label="Перевернуть доску" title="Перевернуть доску">⇅</button>',
     '<button class="icon-button" data-action="toggle-menu" aria-label="Меню">⋮</button>',
@@ -754,8 +789,8 @@ function render() {
     '<section class="page-heading"><div><p class="eyebrow">repsachess · АНАЛИЗ</p><h1>Шахматный анализ</h1></div>',
     '<div class="session-chip"><span class="session-icon">◈</span><span>Позиция этого сеанса</span></div></section>',
     '<section class="workspace"><div class="board-column"><div class="board-toolbar"><div class="turn-indicator"><span class="turn-dot ' + (sideToMove === "w" ? "white-turn" : "black-turn") + '"></span><span>' + turn + '</span></div></div>',
-    '<div class="board-and-eval"><div class="board-frame">' + boardMarkup(game) + '</div><div class="evaluation-column' + (state.flipped ? " board-flipped" : "") + '"><span class="eval-value" id="eval-value">' + escapeHtml(evalText) + '</span><span class="eval-state" id="eval-state">' + (result ? state.finalResult ? "Итог" : "Предварительно" : "Идёт анализ") + '</span>',
-    '<div class="evaluation-bar' + (result ? "" : " eval-pending") + '" aria-label="' + (result ? "Оценка Stockfish" : "Идёт анализ Stockfish") + '"><div class="eval-white-fill eval-from-' + evaluationBarAnchor(state.flipped) + '" style="height:' + height + '%"></div><div class="eval-center"></div></div>',
+    '<div class="board-and-eval"><div class="board-frame">' + boardMarkup(game) + '</div><div class="evaluation-column' + (state.flipped ? " board-flipped" : "") + '"><span class="eval-value" id="eval-value">' + escapeHtml(evalText) + '</span><span class="eval-state" id="eval-state">' + (result ? hasWdl ? "WDL · " + (result.source === "lichess-cloud-eval" ? "Lichess" : "Stockfish") : "WDL нет · шкала нейтральная" : "Ожидаем оценку") + '</span>',
+    '<div class="evaluation-bar' + (result ? hasWdl ? "" : " eval-wdl-missing" : " eval-pending") + '" aria-label="' + (result ? hasWdl ? "Шкала WDL · " + evaluationSourceLabel(result) : "WDL недоступен · шкала нейтральная" : "Идёт анализ Stockfish") + '" title="' + (result ? hasWdl ? "Шкала ожидаемого результата по WDL" : "WDL не передан; числовая оценка не изменена" : "Ожидаем оценку") + '"><div class="eval-white-fill eval-from-' + evaluationBarAnchor(state.flipped) + '" style="height:' + height + '%"></div><div class="eval-center"></div></div>',
     '<span class="eval-side-label eval-white-label">БЕЛЫЕ</span><span class="eval-side-label eval-black-label">ЧЁРНЫЕ</span></div></div>',
     '<div class="board-controls"><button data-action="first" title="Начало" aria-label="Начало">|◀</button><button data-action="back" title="Назад" aria-label="Назад">←</button>',
     '<span class="ply-counter">' + path.length + " / " + Math.max(path.length, countNodes(state.root) - 1) + '</span>',
@@ -769,7 +804,7 @@ function render() {
     '<aside class="analysis-column"><section class="recommendation-card"><div class="panel-heading"><div><p class="eyebrow">РЕКОМЕНДАЦИИ</p><h2>Подсказки</h2></div><button class="icon-button compact" data-action="open-settings" title="Настройки">⚙</button></div>',
     '<div class="recommendation-item best-item"><span class="recommendation-label"><span class="legend-dot blue-dot"></span>Лучший ход</span>',
     '<strong class="recommendation-move" id="best-move">' + escapeHtml(state.best ? moveSan(currentFen(), state.best.uci) : "—") + '</strong>',
-    '<span class="recommendation-eval" id="best-eval">' + escapeHtml(formatEvaluation(state.best, currentGame().turn())) + " · " + evaluationSourceLabel(result) + "</span></div>",
+    '<span class="recommendation-eval" id="best-eval">' + escapeHtml(formatEvaluation(state.best, currentGame().turn())) + " · " + evaluationSourceLabel(result) + "</span>" + bestContinuationMarkup(result) + "</div>",
     '<div id="engine-wait-slot">' + engineWaitingMarkup() + "</div>",
     '<div id="second-slot">' + secondRecommendationMarkup() + "</div>",
     '<div id="creative-slot">' + creativeRecommendationMarkup() + "</div>",
@@ -802,11 +837,11 @@ function countNodes(node) {
   return 1 + node.children.reduce((sum, child) => sum + countNodes(child), 0);
 }
 
-function renderThenAnalyze() {
+function renderThenAnalyze({ force = false } = {}) {
   try {
     const positionId = prepareResultPosition(currentFen());
     const configKey = JSON.stringify(currentAnalysisConfig());
-    if (state.finalResult?.positionId === positionId && state.finalResult.configKey === configKey) {
+    if (!force && state.finalResult?.positionId === positionId && state.finalResult.configKey === configKey) {
       render();
       return;
     }
@@ -984,6 +1019,11 @@ function showToast(message) {
 function openEditor() {
   engine.stop();
   state.analysisId += 1;
+  if (state.finalResult?.source === "lichess-cloud-eval" || state.latestPublishedSnapshot?.source === "lichess-cloud-eval") {
+    state.finalResult = null;
+    state.latestPublishedSnapshot = null;
+    applyDisplayedSnapshot(null);
+  }
   const game = currentGame();
   const fields = currentFen().split(" ");
   const rightsString = fields[2] || "-";
@@ -1061,18 +1101,24 @@ function scheduleEditorPreview(delay = 280) {
   }
   const config = { profile: "quick", depth: QUICK_ANALYSIS_DEPTH, maxLoss: state.maxLoss, engine: engine.profile };
   const configKey = JSON.stringify(config);
-  if (state.finalResult?.positionId === positionId && state.finalResult.configKey === configKey) {
+  if (state.finalResult?.source === "stockfish" && state.finalResult.positionId === positionId && state.finalResult.configKey === configKey) {
     editor.error = "";
     editor.status = "Предпросмотр · используется завершённый анализ этой позиции.";
     renderEngineViews();
     return;
+  }
+  if (state.finalResult?.source === "lichess-cloud-eval") state.finalResult = null;
+  if (state.latestPublishedSnapshot?.source === "lichess-cloud-eval") {
+    state.latestPublishedSnapshot = null;
+    applyDisplayedSnapshot(null);
   }
   const analysisId = ++state.analysisId;
   if (state.latestPublishedSnapshot && state.latestPublishedSnapshot.configKey !== configKey) {
     state.latestPublishedSnapshot = null;
     applyDisplayedSnapshot(null);
   }
-  const retainedSnapshot = state.latestPublishedSnapshot?.positionId === positionId && state.latestPublishedSnapshot.configKey === configKey
+  const retainedSnapshot = state.latestPublishedSnapshot?.source === "stockfish" &&
+    state.latestPublishedSnapshot.positionId === positionId && state.latestPublishedSnapshot.configKey === configKey
     ? state.latestPublishedSnapshot : null;
   state.displayedDepthFloor = retainedSnapshot?.objectiveDepth || 0;
   state.analysisController = new AnalysisController({
@@ -1193,7 +1239,7 @@ function applyEditorPosition() {
     editorPreviewTimer = null;
     state.editor = null;
     state.selectedSquare = null;
-    renderThenAnalyze();
+    renderThenAnalyze({ force: true });
   } catch (error) {
     state.editor.error = error.message || "Не удалось проверить эту позицию.";
     render();

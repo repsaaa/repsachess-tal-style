@@ -81,10 +81,12 @@ export function cloudResultAsMultiPvSnapshot(result, fen) {
 
 /** A session-only, deduplicating, serialized client. Cloud data is never engine output. */
 export class LichessCloudEvalClient {
-  constructor({ fetchImpl = globalThis.fetch?.bind(globalThis), now = Date.now, endpoint = ENDPOINT } = {}) {
+  constructor({ fetchImpl = globalThis.fetch?.bind(globalThis), now = Date.now, endpoint = ENDPOINT,
+    timeoutMs = CLOUD_ANALYSIS_TIMEOUT_MS } = {}) {
     this.fetchImpl = fetchImpl;
     this.now = now;
     this.endpoint = endpoint;
+    this.timeoutMs = Math.max(1, Number(timeoutMs) || CLOUD_ANALYSIS_TIMEOUT_MS);
     this.cache = new Map();
     this.pending = new Set();
     this.queue = [];
@@ -169,7 +171,7 @@ export class LichessCloudEvalClient {
         method: "GET",
         headers: { Accept: "application/json" },
         redirect: "error",
-        signal: AbortSignal.timeout(CLOUD_ANALYSIS_TIMEOUT_MS)
+        signal: AbortSignal.timeout(this.timeoutMs)
       });
       if (response.redirected || (response.url && response.url !== url.href)) {
         return Object.freeze({ status: "unavailable" });

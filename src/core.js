@@ -31,6 +31,19 @@ export function evaluationBarAnchor(boardFlipped) {
   return boardFlipped ? "top" : "bottom";
 }
 
+/** WDL expected-score fill from White's side; null means the source has no WDL. */
+export function evaluationBarFill(candidate, sideToMove = "w") {
+  if (!Array.isArray(candidate?.wdl) || candidate.wdl.length !== 3) return null;
+  const values = candidate.wdl.map(Number);
+  if (values.some((value) => !Number.isFinite(value) || value < 0)) return null;
+  const total = values.reduce((sum, value) => sum + value, 0);
+  if (total <= 0) return null;
+  const [wins, draws] = values;
+  const expectedForSideToMove = (wins + draws / 2) / total;
+  const expectedForWhite = sideToMove === "b" ? 1 - expectedForSideToMove : expectedForSideToMove;
+  return Math.max(4, Math.min(96, 4 + expectedForWhite * 92));
+}
+
 
 export function readPrincipalVariation(fen, pv, maxPlies = 80) {
   const game = new Chess(fen);

@@ -41,8 +41,10 @@ const installFakeWorker = () => {
     }
     moves() { return this.fen.split(" ")[1] === "b" ? black : starts; }
     emitLine(depth, rank, cp = 40 - rank * 2) {
+      const move = this.moves()[rank - 1];
+      const reply = this.fen.split(" ")[1] === "b" ? "g1f3" : black[0];
       this.emit("info depth " + depth + " seldepth " + (depth + 1) + " multipv " + rank +
-        " score cp " + cp + " wdl 400 400 200 pv " + this.moves()[rank - 1]);
+        " score cp " + cp + " wdl 400 400 200 pv " + move + " " + reply);
     }
     emitSnapshot(depth, count = 10) { for (let rank = 1; rank <= count; rank += 1) this.emitLine(depth, rank); }
     finish(bestmove = this.moves()[0]) { this.emit("bestmove " + bestmove); }
@@ -52,7 +54,7 @@ const installFakeWorker = () => {
   window.Worker = FakeWorker;
 };
 
-async function openPage(viewport = { width: 390, height: 844 }, { cloud = false, touch = false, cloudResponse, localSearch = true } = {}) {
+async function openPage(viewport = { width: 390, height: 844 }, { cloud, touch = false, cloudResponse, localSearch = true } = {}) {
   const context = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch, serviceWorkers: "block" });
   const page = await context.newPage();
   const cloudRequests = [];
@@ -60,12 +62,18 @@ async function openPage(viewport = { width: 390, height: 844 }, { cloud = false,
     const url = new URL(route.request().url());
     cloudRequests.push(url.href);
     const response = cloudResponse ? await cloudResponse(url) : { status: 404, body: "{}" };
-    await route.fulfill({ status: response.status, headers: { "Access-Control-Allow-Origin": "*", "Content-Type": "application/json" },
-      body: JSON.stringify(response.body) });
+    if (response.abort) return route.abort(response.abort);
+    if (response.delayMs) await new Promise((resolve) => setTimeout(resolve, response.delayMs));
+    try {
+      await route.fulfill({ status: response.status, headers: { "Access-Control-Allow-Origin": "*", "Content-Type": "application/json" },
+        body: JSON.stringify(response.body) });
+    } catch {
+      // The app's AbortController can cancel a deliberately delayed route during timeout coverage.
+    }
   });
   await page.route(/stockfish-19-single\.wasm(?:\?.*)?$/, (route) => route.fulfill({ status: 200, contentType: "application/wasm", body: "" }));
   await page.addInitScript(({ cloud }) => {
-    localStorage.setItem("repsachess.cloudEval.enabled", String(cloud));
+    if (typeof cloud === "boolean") localStorage.setItem("repsachess.cloudEval.enabled", String(cloud));
   }, { cloud });
   await page.addInitScript(installFakeWorker);
   await page.goto(baseUrl, { waitUntil: "networkidle" });
@@ -75,14 +83,18 @@ async function openPage(viewport = { width: 390, height: 844 }, { cloud = false,
 }
 
 try {
-  // Default local search publishes only after all ten same-depth lines and bestmove.
+  // Default Cloud Eval runs without a settings visit; a miss immediately falls back to one local depth-five search.
   {
     const { context, page, cloudRequests } = await openPage();
+    assert.equal(await page.evaluate(() => localStorage.getItem("repsachess.cloudEval.enabled")), null,
+      "the default does not require a stored settings toggle");
     assert.equal(await page.locator("#analysis-status").count(), 0, "board has no technical depth/progress counter");
     const command = await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go[0]);
     assert.equal(command, "go depth 5", "local search is one-shot at fixed depth five");
     await page.waitForTimeout(100);
-    assert.equal(cloudRequests.length, 0, "Cloud Eval is disabled by default and makes no network request");
+    assert.equal(cloudRequests.length, 1, "the fixed position is queried once by default");
+    assert.deepEqual(await page.evaluate((url) => [...new URL(url).searchParams.keys()].sort(), cloudRequests[0]),
+      ["fen", "multiPv", "variant"], "request sends only the position and API parameters, without game history or personal data");
     await page.evaluate(() => {
       window.__fakeStockfish.workers.at(-1).emitSnapshot(5, 9);
     });
@@ -98,10 +110,19 @@ try {
     assert.equal(await page.locator("#best-move").innerText(), "e4");
     assert.equal(await page.locator("#second-slot .recommendation-move").innerText(), "d4");
     assert.ok(await page.locator("#creative-slot .recommendation-move").count(), "safe alternative is selected from rank three onward");
-    assert.equal(await page.locator("#eval-state").innerText(), "Итог Stockfish");
+    assert.equal(await page.locator("#best-line").innerText(), "e4 d5", "best recommendation includes its legal SAN line");
+    assert.equal(await page.locator("#second-slot .recommendation-line").innerText(), "d4 d5", "second recommendation includes its legal SAN line");
+    assert.ok(await page.locator("#creative-slot .recommendation-line").count(), "creative recommendation includes its legal SAN line");
+    assert.equal(await page.locator("#eval-state").innerText(), "WDL · Stockfish");
     assert.equal(await page.locator(".move-arrow.arrow-best").count(), 1);
     assert.equal(await page.locator(".move-arrow.arrow-second").count(), 1);
     assert.equal(await page.locator(".move-arrow.arrow-creative").count(), 1);
+    await page.locator(".recommendation-card [data-action='open-settings']").click();
+    assert.equal(await page.locator("#cloud-eval-enabled").isChecked(), true,
+      "automatic Cloud Eval is visibly enabled by default in settings");
+    await page.getByRole("button", { name: "Закрыть" }).click();
+    assert.deepEqual(await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go), ["go depth 5"],
+      "viewing and closing settings does not restart the one-shot search");
     const frozen = await page.locator(".recommendation-card").innerText();
     await page.evaluate(() => {
       const worker = window.__fakeStockfish.workers.at(-1);
@@ -119,12 +140,30 @@ try {
     await page.waitForFunction(() => window.__fakeStockfish.workers.at(-1).go.length >= 2);
     assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.at(-1)), "go depth 5");
     assert.equal(await page.locator("#best-move").innerText(), "—", "old-position result cannot update the new FEN");
+    await page.evaluate(() => { const worker = window.__fakeStockfish.workers.at(-1); worker.emitSnapshot(5, 10); worker.finish(); });
+    await page.waitForFunction(() => document.querySelector("#best-move")?.textContent === "d5");
+    assert.equal(await page.locator("#eval-value").innerText(), "−0.38",
+      "black-to-move engine scores are displayed in White's perspective");
+    const evalHeight = await page.locator(".eval-white-fill").evaluate((element) => element.style.height);
+    await page.locator("[data-action='flip']").first().click();
+    assert.equal(await page.locator("#eval-value").innerText(), "−0.38", "flipping does not change the score sign");
+    assert.equal(await page.locator(".eval-white-fill").evaluate((element) => element.style.height), evalHeight,
+      "flipping changes only the physical scale orientation");
+    await context.close();
+  }
+
+  // Explicitly disabling the optional cache remains supported and runs Stockfish directly.
+  {
+    const { context, page, cloudRequests } = await openPage({ width: 390, height: 844 }, { cloud: false });
+    assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go[0]), "go depth 5");
+    await page.waitForTimeout(80);
+    assert.equal(cloudRequests.length, 0, "an explicit opt-out makes no Cloud Eval request");
     await context.close();
   }
 
   // Touch input exercises manual movement and the automatic new-FEN search path.
   {
-    const { context, page } = await openPage({ width: 390, height: 844 }, { touch: true });
+    const { context, page } = await openPage({ width: 390, height: 844 }, { cloud: false, touch: true });
     const before = await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length);
     await page.locator('.board-grid [data-square="e2"]').tap();
     await page.locator('.board-grid [data-square="e4"]').tap();
@@ -137,7 +176,7 @@ try {
 
   // A complete Cloud Eval set can be final; a short/unsafe cache falls back to local depth five.
   {
-    const { context, page, cloudRequests: requests } = await openPage({ width: 390, height: 844 }, { cloud: true,
+    const { context, page, cloudRequests: requests } = await openPage({ width: 390, height: 844 }, {
       localSearch: false,
       cloudResponse: (url) => ({ status: 200, body: {
         fen: url.searchParams.get("fen"), depth: 26, knodes: 1000, pvs: [
@@ -146,14 +185,25 @@ try {
         { moves: "g1f3 d7d5", cp: 30 }
       ]
       } }) });
-    await page.waitForFunction(() => document.querySelector("#eval-state")?.textContent === "Кэш Lichess");
+    await page.waitForFunction(() => document.querySelector("#best-eval")?.textContent.includes("Lichess Cloud Eval"));
     assert.equal(requests.length, 1, "one Cloud Eval request is made for the position");
     assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length), 0,
       "a complete safe cache result suppresses local search");
     assert.equal(await page.locator("#best-move").innerText(), "e4");
     assert.equal(await page.locator("#second-slot .recommendation-move").innerText(), "d4");
     assert.ok(await page.locator("#creative-slot .recommendation-move").count());
+    assert.equal(await page.locator("#best-line").innerText(), "e4 e5");
+    assert.equal(await page.locator("#second-slot .recommendation-line").innerText(), "d4 d5");
+    assert.ok((await page.locator(".evaluation-bar").getAttribute("aria-label")).includes("WDL недоступен"),
+      "missing cache WDL is marked neutral without distorting cp score");
     assert.equal(await page.locator("#best-eval").innerText().then((text) => text.includes("Lichess Cloud Eval")), true);
+    await page.getByRole("button", { name: "Создать позицию" }).click();
+    await page.getByRole("dialog").waitFor();
+    await page.waitForFunction(() => window.__fakeStockfish.workers.at(-1).go.length > 0);
+    assert.equal(requests.length, 1, "opening the editor does not reuse Cloud Eval as its draft preview or send another request");
+    await page.evaluate(() => { const worker = window.__fakeStockfish.workers.at(-1); worker.emitSnapshot(5, 10); worker.finish(); });
+    await page.waitForFunction(() => document.querySelector("#editor-best-eval")?.textContent.includes("Stockfish 19 Full"));
+    assert.equal(await page.locator("#editor-best-line").innerText(), "e4 d5");
     await context.close();
   }
 
@@ -170,8 +220,29 @@ try {
     assert.equal(await page.locator("#best-move").innerText(), "—", "partial local PV pool is not published");
     await page.evaluate(() => { const worker = window.__fakeStockfish.workers.at(-1); worker.emitLine(5, 10); worker.finish(); });
     await page.waitForFunction(() => document.querySelector("#best-move")?.textContent === "e4");
-    assert.equal(await page.locator("#eval-state").innerText(), "Итог Stockfish");
+    assert.equal(await page.locator("#eval-state").innerText(), "WDL · Stockfish");
     assert.equal(requests.length, 1, "UCI updates do not repeat Cloud Eval");
+    await context.close();
+  }
+
+  // Network denial or HTTP 429 does not block the local Full-engine fallback.
+  for (const cloudResponse of [
+    () => ({ abort: "internetdisconnected" }),
+    () => ({ status: 429, body: "{}" })
+  ]) {
+    const { context, page } = await openPage({ width: 390, height: 844 }, { cloudResponse });
+    await page.waitForFunction(() => window.__fakeStockfish.workers.at(-1).go.length > 0);
+    assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.at(-1)), "go depth 5");
+    await context.close();
+  }
+
+  // A timed-out Cloud Eval request also falls back to local Stockfish without blocking the page.
+  {
+    const { context, page } = await openPage({ width: 390, height: 844 }, {
+      cloudResponse: () => ({ delayMs: 2800, status: 404, body: "{}" })
+    });
+    await page.waitForFunction(() => window.__fakeStockfish.workers.at(-1).go.length > 0);
+    assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.at(-1)), "go depth 5");
     await context.close();
   }
 
@@ -180,19 +251,36 @@ try {
     const { context, page, cloudRequests: requests } = await openPage({ width: 1365, height: 768 }, { cloud: true });
     await page.waitForFunction(() => window.__fakeStockfish.workers.at(-1).go.length > 0);
     const requestCount = requests.length;
+    const priorSearches = await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length);
     await page.getByRole("button", { name: "Создать позицию" }).click();
     await page.getByRole("dialog").waitFor();
+    await page.waitForFunction((count) => window.__fakeStockfish.workers.at(-1).go.length > count, priorSearches);
+    await page.evaluate(() => { const worker = window.__fakeStockfish.workers.at(-1); worker.emitSnapshot(5, 10); worker.finish(); });
+    await page.waitForFunction(() => document.querySelector("#editor-best-move")?.textContent === "e4");
+    assert.equal(await page.locator("#editor-second-slot .recommendation-line").innerText(), "d4 d5",
+      "editor preview shows the local second recommendation's SAN line");
+    assert.ok(await page.locator("#editor-creative-slot .recommendation-line").count(),
+      "editor preview shows the local creative continuation");
+    assert.equal(requests.length, requestCount, "opening the editor analyzes locally without requesting the committed position again");
     await page.getByRole("button", { name: "Переместить" }).click();
     await page.locator('.editor-board [data-square="e2"]').click();
     await page.locator('.editor-board [data-square="e4"]').click();
     await page.waitForTimeout(350);
     assert.equal(requests.length, requestCount, "editor draft positions are never queried in Cloud Eval");
+    const expectedAppliedFen = await page.locator("#editor-fen").inputValue();
+    const searchesBeforeApply = await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length);
+    await page.getByRole("button", { name: "Применить позицию и открыть анализ" }).click();
+    await page.waitForFunction((count) => window.__fakeStockfish.workers.at(-1).go.length > count, searchesBeforeApply);
+    assert.equal(requests.length, requestCount + 1, "applying the position enters the regular automatic Cloud Eval path");
+    assert.equal(new URL(requests.at(-1)).searchParams.get("fen"), expectedAppliedFen,
+      "the applied canonical position, not an earlier board FEN, is queried");
+    assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.at(-1)), "go depth 5");
     await page.screenshot({ path: resolve(screenshots, "quick-editor-desktop.png"), fullPage: true });
     await context.close();
   }
 
   for (const viewport of [{ width: 320, height: 700 }, { width: 390, height: 844 }, { width: 844, height: 390 }, { width: 1366, height: 768 }, { width: 1920, height: 1080 }]) {
-    const { context, page } = await openPage(viewport);
+    const { context, page } = await openPage(viewport, { cloud: false });
     const geometry = await page.evaluate(() => {
       const board = document.querySelector(".board-grid").getBoundingClientRect();
       return { board: [board.width, board.height], scrollWidth: document.documentElement.scrollWidth, viewportWidth: innerWidth };

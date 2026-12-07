@@ -91,6 +91,7 @@ button { color: inherit; }
 .eval-state { display: none; }
 .evaluation-bar.eval-pending { background: linear-gradient(180deg,#454a53 0 50%,#343942 50%); }
 .evaluation-bar.eval-pending .eval-white-fill { background: #aab2bd; opacity: .45; }
+.evaluation-bar.eval-wdl-missing .eval-white-fill { background: #9ca4af; opacity: .45; }
 .eval-side-label { position: absolute; color: var(--quiet); writing-mode: vertical-rl; font: 8px ui-monospace, monospace; letter-spacing: 1px; }
 .eval-white-label { bottom: 4px; right: 20px; }
 .eval-black-label { top: 4px; right: 20px; }
@@ -119,6 +120,7 @@ button { color: inherit; }
 .second-item .recommendation-move { color: #d3d8df; }
 .creative-item .recommendation-move { color: #dfd0ff; }
 .recommendation-eval { grid-column: 1; color: var(--muted); font: 10px ui-monospace, monospace; }
+.recommendation-line { grid-column: 1; min-width: 0; overflow: hidden; color: var(--quiet); font: 10px ui-monospace, monospace; text-overflow: ellipsis; white-space: nowrap; }
 .engine-waiting { display: flex; align-items: flex-start; gap: 9px; padding: 9px 0 12px; border-bottom: 1px solid var(--line); color: var(--muted); }
 .engine-wait-spinner { width: 14px; height: 14px; flex: 0 0 14px; margin-top: 2px; border: 2px solid #536070; border-top-color: var(--blue); border-radius: 50%; animation: engine-spin .9s linear infinite; }
 .engine-waiting strong, .engine-waiting small { display: block; }
@@ -207,6 +209,10 @@ input[type="range"] { width: 100%; margin: 12px 0 3px; accent-color: var(--blue)
 .editor-quick-tools .palette-piece { display: grid; place-items: center; width: 42px; min-height: 42px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); cursor: pointer; }
 .editor-quick-tools .subtle-button { min-height: 42px; padding: 0 10px; font-size: 10px; }
 .editor-preview-state { min-height: 27px; padding: 6px 2px; color: var(--muted); font-size: 10px; }
+.editor-analysis-card { margin-top: 6px; padding: 9px; }
+.editor-analysis-card .recommendation-item { padding: 7px 0; }
+.editor-analysis-card .recommendation-move { font-size: 17px; }
+.editor-analysis-card .recommendation-label, .editor-analysis-card .recommendation-eval, .editor-analysis-card .recommendation-line { font-size: 10px; }
 .editor-tools { display: grid; gap: 8px; }
 .editor-tools .tool-section { padding: 10px; }
 .editor-preview-toggle { margin-top: 9px; }
