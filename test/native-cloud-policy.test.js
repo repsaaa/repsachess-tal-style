@@ -18,6 +18,9 @@ test("Android native request policy allows only the exact Cloud Eval GET and blo
     'uri.getPort() == -1',
     '"/api/cloud-eval".equals(uri.getPath())'
   ]) assert.ok(method[1].includes(requiredCheck), "allowlist requires " + requiredCheck);
+  assert.match(androidMain,
+    /if \(isLichessCloudEval\(uri, request\.getMethod\(\)\)\) return null;\s*if \(!isAppOrigin\(uri\)\) return forbiddenResponse\(\);/,
+    "the request interceptor allows only Cloud Eval before blocking other external origins");
   assert.match(androidMain, /if \(!isAppOrigin\(uri\)\) return forbiddenResponse\(\);/,
     "all other non-app Android requests are blocked");
 });
