@@ -98,7 +98,9 @@ export class AnalysisController {
     }
     for (const line of lines) {
       if (!validLines.includes(line)) continue;
-      if (!this.progressLines.has(line.multipv)) this.progressLines.set(line.multipv, Object.freeze({
+      // UCI may emit a better line for the same rank and depth. Keep the newest
+      // valid row; the controller still publishes only a coherent same-depth prefix.
+      this.progressLines.set(line.multipv, Object.freeze({
         ...line,
         fen: this.fen,
         positionId: this.positionId
@@ -123,8 +125,16 @@ export class AnalysisController {
     const fullPoolCreativeRefinement = Boolean(previous?.creative && next.creative &&
       previous.creative.uci !== next.creative.uci && prefix.length === expectedPvs &&
       depth < this.targetDepth && this.creativeStageCount < 2);
+    const completePool = prefix.length === expectedPvs;
+
+    // Keep the last published recommendation set intact while a deeper MultiPV
+    // set is still arriving. A new stage is publishable as soon as it has a
+    // verified safe creative candidate, or once the whole requested pool proves
+    // there is none. This avoids mixing depths and prevents arrows disappearing
+    // as ranks 1..N arrive one at a time.
+    const stageReady = !previous || !newDepth || Boolean(next.creative) || completePool;
     if (earlyCreative || fullPoolCreativeRefinement) this.creativeStageCount += 1;
-    if (!newDepth && !addedSecond && !earlyCreative && !fullPoolCreativeRefinement) return null;
+    if (!stageReady || (!newDepth && !addedSecond && !earlyCreative && !fullPoolCreativeRefinement)) return null;
     this.publishedSnapshot = next;
     return next;
   }

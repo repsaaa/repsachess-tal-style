@@ -35,33 +35,43 @@ test("a complete snapshot cannot move behind an already published progress depth
   assert.equal(controller.progressSnapshot[0].depth, 30);
 });
 
-test("publishes one frozen Stockfish line per depth stage and ignores repeated same-depth updates", () => {
+test("publishes actual early lines before depth 40 and keeps the last coherent set during deeper MultiPV", () => {
   const controller = new AnalysisController({ fen, config: { maxLoss: 50 }, targetDepth: 40 });
-  const first = controller.acceptProgressLines(linesAt(5).slice(0, 1), 4);
+  const first = controller.acceptProgressLines(linesAt(1).slice(0, 1), 4);
   assert.equal(first.best.uci, "e2e4");
   assert.equal(first.second, null);
   assert.equal(first.creative, null);
   assert.equal(first.candidates.length, 1);
 
-  const changedBest = linesAt(5, [3, 35, 18, 12])[0];
-  assert.equal(controller.acceptProgressLines([changedBest], 4), null, "repeated MPV 1 cannot rewrite a published line");
-  const second = controller.acceptProgressLines(linesAt(5).slice(0, 2), 4);
+  const second = controller.acceptProgressLines(linesAt(1).slice(0, 2), 4);
   assert.equal(second.best.cp, 40);
   assert.equal(second.second.uci, "d2d4");
   assert.equal(second.creative, null);
-  const third = controller.acceptProgressLines(linesAt(5).slice(0, 3), 4);
+  const third = controller.acceptProgressLines(linesAt(1).slice(0, 3), 4);
   assert.equal(third.creative.uci, "g1f3");
   assert.equal(third.creative.multipv, 3);
-  const refinement = controller.acceptProgressLines(linesAt(5, [3, 2, 1, 0]), 4);
-  assert.equal(refinement.creative.uci, "c2c4", "complete candidate pool allows one lower-ranked safe refinement");
-  assert.equal(controller.acceptProgressLines(linesAt(5, [-10, -20, -30, -40]), 4), null, "later repeated rows at this depth cannot change the refined result");
-  assert.equal(controller.publishedSnapshot.best.cp, 40);
+  assert.equal(third.objectiveDepth, 1, "early recommendations do not wait for target depth 40");
 
-  const nextDepth = controller.acceptProgressLines(linesAt(6).slice(0, 1), 4);
-  assert.equal(nextDepth.objectiveDepth, 6);
+  assert.equal(controller.acceptProgressLines(linesAt(2).slice(0, 1), 4), null,
+    "a deeper partial rank does not clear or mix with the previous coherent recommendation set");
+  assert.equal(controller.publishedSnapshot.objectiveDepth, 1);
+  assert.equal(controller.publishedSnapshot.second.uci, "d2d4");
+  const deeper = controller.acceptProgressLines(linesAt(2).slice(0, 3), 4);
+  assert.equal(deeper.objectiveDepth, 2);
+  assert.equal(deeper.second.uci, "d2d4");
+  assert.equal(deeper.creative.uci, "g1f3");
+
+  const refinement = controller.acceptProgressLines(linesAt(2, [3, 2, 1, 0]), 4);
+  assert.equal(refinement.creative.uci, "c2c4", "complete candidate pool allows one lower-ranked safe refinement");
+  assert.equal(controller.acceptProgressLines(linesAt(2, [-10, -20, -30, -40]), 4), null, "later repeated rows at this depth cannot change the refined result");
+  assert.equal(controller.publishedSnapshot.best.cp, 3);
+
+  assert.equal(controller.acceptProgressLines(linesAt(3).slice(0, 1), 4), null);
+  const nextDepth = controller.acceptProgressLines(linesAt(3).slice(0, 3), 4);
+  assert.equal(nextDepth.objectiveDepth, 3);
   assert.equal(nextDepth.best.uci, "e2e4");
-  assert.equal(nextDepth.second, null, "the prior depth's second move is never reused");
-  assert.equal(controller.acceptProgressLines(linesAt(4), 4), null, "lower depth is ignored");
+  assert.equal(nextDepth.second.uci, "d2d4");
+  assert.equal(controller.acceptProgressLines(linesAt(2), 4), null, "lower depth is ignored");
 });
 
 test("creative line gets at most one refinement after all investigated candidates arrive", () => {

@@ -78,6 +78,13 @@ const initFakeWorker = () => {
 async function newPage(viewport, { touch = false, serviceWorkers = "allow" } = {}) {
   const context = await browser.newContext({ viewport, deviceScaleFactor: 1, hasTouch: touch, isMobile: touch, serviceWorkers });
   const page = await context.newPage();
+  // The E2E worker is deterministic and does not instantiate WASM; avoid
+  // downloading the production 95 MiB binary in every fake-engine browser.
+  await page.route(/stockfish-19-single\.wasm(?:\?.*)?$/, (route) => route.fulfill({
+    status: 200,
+    contentType: "application/wasm",
+    body: ""
+  }));
   await page.addInitScript(initFakeWorker);
   await page.goto(baseUrl, { waitUntil: "networkidle" });
   await page.locator("#analysis-status").waitFor({ timeout: 10000 });
@@ -204,9 +211,19 @@ try {
     assert.deepEqual(afterPartial, { best: baseline.best, score: baseline.score, bar: baseline.bar, arrows: baseline.arrows }, "partial MultiPV keeps the last coherent snapshot");
 
     await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emitLine(9, 1));
+    await page.waitForFunction(() => document.querySelector("#analysis-status")?.textContent.includes("поиск 9/40"));
+    assert.equal(await page.locator("#second-slot .recommendation-move").innerText(), "d4",
+      "the last coherent recommendation set remains visible while a deeper MultiPV is incomplete");
+    assert.equal(await page.locator(".move-arrow.arrow-second").count(), 1,
+      "a partial deeper stage does not make the gray arrow disappear");
+    await page.evaluate(() => {
+      const worker = window.__fakeStockfish.workers.at(-1);
+      worker.emitLine(9, 2);
+      worker.emitLine(9, 3);
+    });
     await page.waitForFunction(() => document.querySelector("#analysis-status")?.textContent.includes("линии 9 ply"));
-    assert.equal(await page.locator("#second-slot").innerText(), "", "a deeper stage waits for its own second line");
-    assert.equal(await page.locator(".move-arrow.arrow-second").count(), 0, "stale second arrow is not reused at a deeper stage");
+    assert.equal(await page.locator("#second-slot .recommendation-move").innerText(), "d4");
+    assert.equal(await page.locator("#creative-slot .recommendation-move").innerText(), "Nf3");
 
     const beforeFlip = await page.locator(".move-arrow.arrow-best").first().evaluate((el) => [el.getAttribute("x1"), el.getAttribute("y1"), el.getAttribute("x2"), el.getAttribute("y2")]);
     await page.getByRole("button", { name: "Перевернуть доску" }).click();
@@ -460,7 +477,23 @@ try {
     await context.close();
   }
 
-console.log("Browser E2E passed in " + (pages ? "GitHub Pages base-path" : "root") + " mode: SVG geometry, staged #1/#2/#3–10, same-depth stability, final button removal, position change, final depth, manual stop/resume, background resume, flip, editor apply, mouse/touch, Cloud Eval isolation/cache reuse and responsive viewports.");
+  // A fast stream of increasingly deep rank-1 updates is coalesced in the UI.
+  {
+    const { context, page } = await newPage({ width: 390, height: 844 });
+    await page.evaluate(() => {
+      window.__statusMutations = 0;
+      new MutationObserver((records) => { window.__statusMutations += records.length; })
+        .observe(document.querySelector("#analysis-status"), { childList: true, characterData: true, subtree: true });
+      const worker = window.__fakeStockfish.workers.at(-1);
+      for (let depth = 1; depth <= 100; depth += 1) worker.emitLine(depth, 1);
+    });
+    await page.waitForTimeout(300);
+    const mutations = await page.evaluate(() => window.__statusMutations);
+    assert.ok(mutations <= 3, "100 fast depth updates are coalesced instead of repainting every engine message (observed " + mutations + ")");
+    await context.close();
+  }
+
+console.log("Browser E2E passed in " + (pages ? "GitHub Pages base-path" : "root") + " mode: early #1/#2/#3–10, coherent depth replacement, throttled progress rendering, final depth, manual stop/resume, position changes, mouse/touch, Cloud Eval isolation and responsive viewports.");
 } finally {
   await browser.close();
   await server.close();

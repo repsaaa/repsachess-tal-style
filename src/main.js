@@ -26,8 +26,16 @@ if (window.top !== window.self) {
 const fullEngineUrl = APP_BASE_PATH + "engine/full/stockfish-19-single.js";
 const engine = new UciEngine(fullEngineUrl);
 const lichessCloudEval = new LichessCloudEvalClient();
+const startupMarks = new Set();
+function markStartupOnce(name) {
+  if (startupMarks.has(name)) return;
+  startupMarks.add(name);
+  performance.mark("repsachess:" + name);
+}
+markStartupOnce("app-boot");
 engine.onProgress = (progress) => {
   if (!progress || state.finalResult) return;
+  if (progress.ready === true) markStartupOnce("engine-ready");
   const percent = Math.max(0, Math.min(100, Math.round(Number(progress.percent) * 100)));
   state.engineStatus = progress.ready === true
     ? "Stockfish 19 Full загружен · запуск первого поиска"
@@ -36,6 +44,7 @@ engine.onProgress = (progress) => {
 };
 let toastTimer;
 let progressTimer;
+let lastProgressRenderAt = 0;
 let editorPreviewTimer;
 let deferredInstallPrompt = null;
 const boundSquares = new WeakSet();
@@ -78,6 +87,23 @@ let state = {
   pendingPromotion: null,
   menuOpen: false
 };
+
+function renderProgressViews(immediate = false) {
+  if (immediate) {
+    clearTimeout(progressTimer);
+    progressTimer = null;
+    lastProgressRenderAt = Date.now();
+    renderEngineViews();
+    return;
+  }
+  const delay = Math.max(0, 200 - (Date.now() - lastProgressRenderAt));
+  clearTimeout(progressTimer);
+  progressTimer = setTimeout(() => {
+    progressTimer = null;
+    lastProgressRenderAt = Date.now();
+    renderEngineViews();
+  }, delay);
+}
 
 function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>"']/g, (char) => ({
@@ -644,6 +670,11 @@ function renderEngineViews() {
     editorError.textContent = state.editor.error || "";
     editorError.classList.toggle("hidden", !state.editor.error);
   }
+  if (result?.creative && result.best && result.second &&
+      board?.querySelector(".move-arrow.arrow-best") && board?.querySelector(".move-arrow.arrow-second") &&
+      board?.querySelector(".move-arrow.arrow-creative")) {
+    markStartupOnce("first-visible-safe-three-arrows");
+  }
 }
 
 function editorRights() {
@@ -894,6 +925,9 @@ function outcomeStatus(outcome) {
 
 function analyzeCurrent() {
   const analysisId = ++state.analysisId;
+  clearTimeout(progressTimer);
+  progressTimer = null;
+  lastProgressRenderAt = 0;
   engine.stop();
   state.analysisPaused = false;
   state.backgroundPaused = false;
@@ -983,6 +1017,7 @@ function analyzeCurrent() {
   const runDeepCandidatePass = () => {
     if (!isCurrentAnalysis()) return;
     const expectedPvs = Math.min(candidateCountForProfile(), game.moves().length || 1);
+    markStartupOnce("search-start");
     state.engineStatus = claimNotice + "Идёт поиск · глубина " + state.currentSearchDepth + "/" + state.engineDepth + " · " + engineName();
     renderEngineViews();
     engine.requestAnalysis({
@@ -991,7 +1026,17 @@ function analyzeCurrent() {
       depth: state.engineDepth,
       onUpdate: (lines) => {
         if (!isCurrentAnalysis()) return;
+        const depth = Number(lines[0]?.depth);
+        if (depth > 0) {
+          const ranks = new Set(lines.filter((line) => Number(line.depth) === depth).map((line) => Number(line.multipv)));
+          if (ranks.has(1)) markStartupOnce("first-valid-line");
+          if (ranks.has(1) && ranks.has(2) && ranks.has(3)) markStartupOnce("first-valid-pv-1-to-3");
+        }
+        const hadPositionSnapshot = state.latestPublishedSnapshot?.positionId === positionId;
+        const hadCreativeRecommendation = Boolean(state.latestPublishedSnapshot?.creative);
         const accepted = acceptProgressSnapshot(lines, fen, expectedPvs, analysisId);
+        const hasCreativeRecommendation = Boolean(state.latestPublishedSnapshot?.creative);
+        if (accepted && hasCreativeRecommendation) markStartupOnce("first-safe-three-recommendations");
         const previousDepth = state.currentSearchDepth;
         const reportedDepth = Math.max(0, ...lines.map((line) => Number(line.depth) || 0));
         state.analysisController?.reportObjectiveProgress(reportedDepth);
@@ -1001,11 +1046,14 @@ function analyzeCurrent() {
           state.engineStatus = snapshotDepth
             ? claimNotice + "Предварительный вариант · " + snapshotDepth + " ply · поиск " + state.currentSearchDepth + "/" + state.engineDepth + " · " + engineName()
             : claimNotice + "Stockfish начинает анализ · поиск " + state.currentSearchDepth + "/" + state.engineDepth + " · " + engineName();
-          renderEngineViews();
+          renderProgressViews(accepted && (!hadPositionSnapshot || (!hadCreativeRecommendation && hasCreativeRecommendation)));
         }
       },
       onComplete: (lines) => {
         if (!isCurrentAnalysis()) return;
+        markStartupOnce("analysis-complete");
+        clearTimeout(progressTimer);
+        progressTimer = null;
         if (!acceptCandidateSnapshot(lines, fen, expectedPvs, analysisId) || !publishFinalResult()) {
           const reached = state.analysisController?.objectiveDepth || 0;
           state.analysisController?.fail("Полный MultiPV на целевой глубине 40 ply не подтверждён (получено " + reached + ").");
@@ -1739,8 +1787,10 @@ document.addEventListener("visibilitychange", () => {
 
 state.root = createNode(START_FEN);
 state.current = state.root;
+// Start fetching/compiling Full WASM before drawing the initial board; the
+// stockfish worker is single-threaded, so overlap startup work with first paint.
+engine.start();
 render();
 registerPwa();
 installKeyboardNavigation();
-engine.start();
 analyzeCurrent();

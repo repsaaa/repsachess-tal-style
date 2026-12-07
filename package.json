@@ -1,6 +1,6 @@
 {
   "name": "repsachess",
-  "version": "0.2.13",
+  "version": "0.2.14",
   "private": true,
   "description": "Offline Stockfish chess analysis with a safe ranked-alternative indicator",
   "main": "electron/main.cjs",
@@ -23,6 +23,7 @@
     "test:engine": "node scripts/smoke-engine.cjs",
     "test:web": "npm run build && node scripts/smoke-web.mjs && node scripts/browser-e2e.mjs",
     "test:pages": "npm run build:pages && node scripts/smoke-pages.mjs && node scripts/browser-e2e.mjs --pages",
+    "benchmark:startup": "node scripts/benchmark-startup.mjs",
     "desktop:dev": "node scripts/desktop-dev.cjs",
     "package:windows": "node scripts/package-windows.cjs",
     "package:linux": "npm run build && electron-builder --linux AppImage --x64 --publish never && node scripts/copy-linux-artifact.cjs",

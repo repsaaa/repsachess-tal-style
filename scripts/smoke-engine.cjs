@@ -1,6 +1,7 @@
 const { spawn } = require("node:child_process");
 const path = require("node:path");
 const stockfishFactory = require("stockfish");
+const { performance } = require("node:perf_hooks");
 
 const enginePath = stockfishFactory.findEngine("single");
 if (!enginePath) throw new Error("Stockfish 19 Full single-threaded engine was not found.");
@@ -18,6 +19,11 @@ let sawRestrictedPv = false;
 let timer;
 let stderr = "";
 let done = false;
+const startedAt = performance.now();
+let searchStartedAt = 0;
+let uciReadyAt = 0;
+let earlyDepth = null;
+const earlyRanksByDepth = new Map();
 
 function send(...commands) {
   for (const command of commands) child.stdin.write(command + "\n");
@@ -55,11 +61,13 @@ function processLine(line) {
   if (!line) return;
   if (line === "uciok" && stage === "uci") {
     stage = "ready-multipv";
-    send("setoption name Threads value 1", "setoption name Hash value 64", "setoption name UCI_ShowWDL value true", "setoption name MultiPV value 3", "isready");
+    send("setoption name Threads value 1", "setoption name Hash value 128", "setoption name UCI_ShowWDL value true", "setoption name MultiPV value 10", "isready");
     return;
   }
   if (line === "readyok" && stage === "ready-multipv") {
     stage = "multipv";
+    uciReadyAt = performance.now();
+    searchStartedAt = uciReadyAt;
     send("position startpos", "go depth 8");
     return;
   }
@@ -74,9 +82,16 @@ function processLine(line) {
     return;
   }
   if (line.startsWith("info depth") && stage === "multipv") {
+    const depth = Number(line.match(/\bdepth\s+(\d+)/)?.[1] || 0);
     const multipv = Number(line.match(/\bmultipv\s+(\d+)/)?.[1] || 1);
     multipvCount = Math.max(multipvCount, multipv);
     if (/\bwdl\s+\d+\s+\d+\s+\d+/.test(line)) sawWdl = true;
+    let ranks = earlyRanksByDepth.get(depth);
+    if (!ranks) earlyRanksByDepth.set(depth, ranks = new Set());
+    ranks.add(multipv);
+    if (earlyDepth === null && [1, 2, 3].every((rank) => ranks.has(rank))) {
+      earlyDepth = { depth, elapsedMs: Math.round(performance.now() - searchStartedAt) };
+    }
     return;
   }
   if (line.startsWith("info depth") && stage === "root" && /\bpv\s+a1b1(?:\s|$)/.test(line)) {
@@ -86,7 +101,7 @@ function processLine(line) {
   if (!line.startsWith("bestmove ")) return;
   const bestmove = line.match(/^bestmove\s+(\S+)/)?.[1] || "";
   if (stage === "multipv") {
-    if (multipvCount < 3 || !sawWdl) return finish(new Error("Full engine did not provide MultiPV 3 with WDL."));
+    if (multipvCount < 10 || !sawWdl || !earlyDepth) return finish(new Error("Full engine did not provide early MultiPV 10 with WDL."));
     stage = "ready-restricted";
     send("setoption name MultiPV value 1", "isready");
   } else if (stage === "restricted") {
@@ -95,7 +110,10 @@ function processLine(line) {
     send("isready");
   } else if (stage === "root") {
     if (bestmove !== "a1b1" || !sawRestrictedPv) return finish(new Error("Full engine failed legal root-move verification for a1b1."));
-    console.log("Stockfish 19 Full process smoke passed (MultiPV 3, WDL, restricted root moves). ");
+    console.log("Stockfish 19 Full process smoke passed (Threads=1, Hash=128 MB, MultiPV=10, WDL, restricted root moves).");
+    console.log("UCI ready in " + Math.round(uciReadyAt - startedAt) + " ms; first same-depth PV 1–3 at depth " + earlyDepth.depth +
+      " in " + earlyDepth.elapsedMs + " ms after search start, " +
+      Math.round(uciReadyAt - startedAt + earlyDepth.elapsedMs) + " ms from process launch (process/WebAssembly smoke, not browser or app UI timing).");
     finish();
     child.stdin.end("quit\n");
   }
