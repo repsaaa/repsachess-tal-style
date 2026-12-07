@@ -342,7 +342,7 @@ try {
     await context.close();
   }
 
-  // Cloud Eval is opt-in and displayed only in its own preview; it cannot set local moves or arrows.
+  // Cloud Eval is opt-in; its provisional arrows never become local recommendations or evaluation.
   {
     const { context, page } = await newPage({ width: 390, height: 844 }, { serviceWorkers: "block" });
     const activeSearches = await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length);
@@ -354,10 +354,12 @@ try {
       const blackToMove = fen.split(" ")[1] === "b";
       const pvs = blackToMove
         ? [{ moves: "c7c5 g1f3", cp: 10 }, { moves: "e7e5 g1f3", cp: 15 }]
-        : [{ moves: "d2d4 d7d5", cp: 75 }, { moves: "e2e4 e7e5", cp: 0 }];
+        : [{ moves: "d2d4 d7d5", cp: 75 }, { moves: "c2c4 e7e5", cp: 0 }];
       await route.fulfill({ status: 200, headers: { "Access-Control-Allow-Origin": "*", "Content-Type": "application/json" },
         body: JSON.stringify({ fen, depth: 32, knodes: 10000, pvs }) });
     });
+    await page.waitForTimeout(100);
+    assert.equal(cloudRequests.length, 0, "Cloud Eval is disabled by default and makes no network request");
     await page.getByRole("button", { name: "Меню" }).click();
     await page.getByRole("button", { name: "Настройки анализа" }).click();
     await page.getByRole("checkbox", { name: /необязательный кэш lichess cloud eval/i }).check();
@@ -374,11 +376,22 @@ try {
       "enabling Cloud Eval does not stop or restart Stockfish");
     assert.equal(await page.locator(".move-arrow.arrow-cloud-preview").count(), 2,
       "cached first and second lines appear as temporary blue and gray arrows");
+    assert.match(await page.locator(".cloud-preview-note").innerText(), /сплошные.*предварительный кэш/i);
+    assert.deepEqual(await page.locator(".move-arrow.arrow-cloud-preview").evaluateAll((arrows) =>
+      arrows.map((arrow) => getComputedStyle(arrow).strokeDasharray)), ["none", "none"],
+    "Cloud Eval preview arrows are solid while remaining visually provisional");
     assert.equal(await page.locator(".move-arrow.arrow-creative").count(), 0,
       "Cloud Eval never creates a purple creative arrow");
 
-    await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emitSnapshot(8, 10));
+    await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emitLine(8, 1));
     await page.waitForFunction(() => document.querySelector("#best-move")?.textContent === "e4");
+    assert.equal(await page.locator(".move-arrow.arrow-cloud-preview").count(), 1,
+      "the first local line immediately replaces only the provisional blue arrow");
+    assert.equal(await page.locator(".move-arrow.arrow-cloud-preview.arrow-best").count(), 0);
+    assert.equal(await page.locator(".move-arrow.arrow-cloud-preview.arrow-second").count(), 1,
+      "the gray Cloud Eval arrow remains provisional until its matching local line arrives");
+    await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emitLine(8, 2));
+    await page.waitForFunction(() => document.querySelectorAll(".move-arrow.arrow-cloud-preview").length === 0);
     assert.equal(await page.locator(".move-arrow.arrow-cloud-preview").count(), 0,
       "local Stockfish arrows replace provisional Cloud Eval arrows");
     assert.ok(await page.locator(".move-arrow.arrow-best").count() > 0);
@@ -396,9 +409,19 @@ try {
     assert.equal(cloudRequests.length, 1, "reanalysis of the same FEN reuses the session cache");
     assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length), runningSearches,
       "opening and closing settings without engine changes does not restart the analysis");
-
     assert.equal(await page.locator(".cloud-preview-line strong").first().innerText(), "d4");
     assert.equal(await page.locator("#best-move").innerText(), "e4", "local Stockfish independently owns the blue recommendation");
+
+    await page.getByRole("button", { name: "Создать позицию" }).click();
+    await page.getByRole("dialog").waitFor();
+    await page.locator('[data-piece="wp"]').click();
+    await page.locator('.editor-board [data-square="a3"]').click();
+    await page.waitForTimeout(350);
+    assert.equal(cloudRequests.length, 1, "editing a draft position never sends it to Cloud Eval");
+    await page.locator(".editor-topbar [data-action='close-modal']").click();
+    await page.locator(".editor-screen").waitFor({ state: "detached" });
+    assert.equal(cloudRequests.length, 1, "returning to the already cached position reuses its result");
+
     assert.equal(cloudRequests.length, 1);
     await context.close();
   }
