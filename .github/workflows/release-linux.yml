@@ -39,8 +39,17 @@ jobs:
           ./dist/repsachess-linux.AppImage --appimage-extract >/dev/null
           test -x squashfs-root/AppRun
           test -f squashfs-root/repsachess
+      - name: Recompute release checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+        run: |
+          mkdir -p dist
+          gh release download "$RELEASE_TAG" --pattern 'repsachess-android-v*.apk' --dir dist
+          test -n "$(find dist -maxdepth 1 -name 'repsachess-android-v*.apk' -print -quit)"
+          (cd dist && sha256sum repsachess-android-v*.apk repsachess-linux.AppImage > SHA256SUMS.txt)
       - name: Upload to GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
-        run: gh release upload "$RELEASE_TAG" dist/repsachess-linux.AppImage --clobber
+        run: gh release upload "$RELEASE_TAG" dist/repsachess-linux.AppImage dist/SHA256SUMS.txt --clobber

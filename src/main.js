@@ -532,8 +532,8 @@ function renderEngineViews() {
   if (creativeSlot) creativeSlot.innerHTML = creativeRecommendationMarkup();
   const analysisButton = rootElement.querySelector("[data-action='toggle-analysis']");
   if (analysisButton) {
-    analysisButton.textContent = state.analysisPaused ? "Продолжить" :
-      state.finalResult ? "Повторить анализ" : "Остановить анализ";
+    if (state.finalResult && !state.finalResult.partial) analysisButton.remove();
+    else analysisButton.textContent = state.analysisPaused ? "Продолжить" : "Остановить анализ";
     analysisButton.setAttribute("aria-pressed", String(state.analysisPaused));
   }
   const editorStatus = rootElement.querySelector("#editor-preview-state");
@@ -712,8 +712,8 @@ function render() {
     '<span class="control-divider"></span><button data-action="flip" title="Перевернуть" aria-label="Перевернуть">⇅</button>',
     '<button class="editor-control" data-action="open-editor"><span>＋</span> Редактор доски</button>',
     '<button class="fen-control" data-action="import-fen" title="Ввести FEN">FEN</button>',
-    ('<button class="continuous-control" data-action="toggle-analysis">' +
-      (state.analysisPaused ? "Продолжить" : state.finalResult ? "Повторить анализ" : "Остановить анализ") + '</button>'), '</div>',
+    (state.finalResult && !state.finalResult.partial ? "" : '<button class="continuous-control" data-action="toggle-analysis">' +
+      (state.analysisPaused ? "Продолжить" : "Остановить анализ") + '</button>'), '</div>',
     "</div>",
     '<aside class="analysis-column"><section class="recommendation-card"><div class="panel-heading"><div><p class="eyebrow">РЕКОМЕНДАЦИИ</p><h2>Подсказки</h2></div><button class="icon-button compact" data-action="open-settings" title="Настройки">⚙</button></div>',
     '<div class="recommendation-item best-item"><span class="recommendation-label"><span class="legend-dot blue-dot"></span>Лучший ход</span>',

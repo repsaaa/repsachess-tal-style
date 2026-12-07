@@ -201,12 +201,8 @@ try {
     assert.match(await page.locator("#analysis-status").innerText(), /Готово · 40 ply/);
     await page.screenshot({ path: resolve(screenshotDir, "analysis-mobile-390x844-final.png"), fullPage: true });
 
-    const finalScore = await page.locator("#eval-value").innerText();
-    await page.getByRole("button", { name: "Повторить анализ" }).click();
-    await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emitLine(8, 1));
-    await page.waitForFunction(() => document.querySelector("#analysis-status")?.textContent.includes("сохранено 40 ply"));
-    assert.equal(await page.locator("#best-move").innerText(), "e4", "repeat retains the completed move while a new search is shallow");
-    assert.equal(await page.locator("#eval-value").innerText(), finalScore, "repeat cannot regress the displayed evaluation");
+    assert.equal(await page.getByRole("button", { name: "Повторить анализ" }).count(), 0,
+      "completed positions do not show a redundant manual reanalysis button");
 
     const activeSearch = await page.evaluate(() => ({
       count: window.__fakeStockfish.workers.length,
@@ -331,7 +327,7 @@ try {
     await context.close();
   }
 
-  console.log("Browser E2E passed in " + (pages ? "GitHub Pages base-path" : "root") + " mode: SVG geometry, staged #1/#2/#3–10, same-depth stability, repeat depth floor, position change, final depth, manual stop, background resume, flip, editor apply, mouse/touch and responsive viewports.");
+  console.log("Browser E2E passed in " + (pages ? "GitHub Pages base-path" : "root") + " mode: SVG geometry, staged #1/#2/#3–10, same-depth stability, final button removal, position change, final depth, manual stop/resume, background resume, flip, editor apply, mouse/touch and responsive viewports.");
 } finally {
   await browser.close();
   await server.close();
