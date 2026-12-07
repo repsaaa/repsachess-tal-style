@@ -8,6 +8,7 @@ import {
   groupMoveHistory,
   getPositionOutcome,
   isCompleteMultiPvSnapshot,
+  isValidMultiPvPrefix,
   positionFromEditor,
   readPrincipalVariation,
   selectStockfishAlternative,
@@ -127,11 +128,6 @@ function prepareResultPosition(fen) {
   return positionId;
 }
 
-function hasCompleteMultiPvSnapshot(lines, expectedPvs) {
-  return lines.length === expectedPvs && lines.every((line, index) =>
-    line.multipv === index + 1 && line.depth === lines[0]?.depth && line.bound == null);
-}
-
 function displayResult() {
   let positionId;
   try { positionId = canonicalPositionId(analysisFen()); } catch { return null; }
@@ -148,13 +144,16 @@ function applyDisplayedSnapshot(snapshot) {
   state.candidates = snapshot ? [...snapshot.candidates] : [];
 }
 
-function acceptCandidateSnapshot(lines, fen, expectedPvs, analysisId) {
+function acceptCandidateSnapshot(lines, fen, expectedPvs, analysisId, { allowPartial = false } = {}) {
   const positionId = prepareResultPosition(fen);
   const normalized = lines.map((line) => ({ ...line, fen, positionId, analysisId }));
-  if (Number(lines[0]?.depth) !== QUICK_ANALYSIS_DEPTH || !hasCompleteMultiPvSnapshot(lines, expectedPvs)) return false;
+  if (Number(lines[0]?.depth) !== QUICK_ANALYSIS_DEPTH ||
+      !(allowPartial
+        ? isValidMultiPvPrefix(lines, expectedPvs, positionId, fen)
+        : isCompleteMultiPvSnapshot(lines, expectedPvs, positionId, fen))) return false;
   const controller = state.analysisController;
   if (!controller || controller.positionId !== positionId || !controller.matches({ analysisId, fen, config: currentAnalysisConfig() }) ||
-      !controller.acceptObjectiveSnapshot(normalized, expectedPvs, analysisId)) return false;
+      !controller.acceptObjectiveSnapshot(normalized, expectedPvs, analysisId, { allowPartial })) return false;
   return true;
 }
 
@@ -555,16 +554,17 @@ function renderEngineViews() {
     const hasWdl = Boolean(result && evaluationBarHasWdl(result.best, game.turn()));
     evalBar.classList.toggle("eval-wdl-missing", Boolean(result && !hasWdl));
     const source = result?.source === "lichess-cloud-eval" ? "Lichess Cloud Eval" : "Stockfish";
-    evalBar.setAttribute("aria-label", !result ? "Ожидаем оценку" : hasWdl
-      ? "Шкала ожидаемого результата · WDL " + source
-      : "WDL недоступен · шкала нейтральная; числовая оценка " + formatEvaluation(result.best, game.turn()));
+    const provisionalPrefix = result?.complete === false ? "Предварительно · " : "";
+    evalBar.setAttribute("aria-label", !result ? "Ожидаем оценку" : provisionalPrefix + (hasWdl
+      ? "шкала ожидаемого результата · WDL " + source
+      : "WDL недоступен · шкала нейтральная; числовая оценка " + formatEvaluation(result.best, game.turn())));
     evalBar.title = !result ? "Ожидаем оценку" : hasWdl
       ? "Ожидаемый результат по WDL · " + source
       : "WDL не передан; шкала нейтральная. Числовая оценка остаётся оценкой " + source;
   }
   const evalState = rootElement.querySelector("#eval-state");
   if (evalState) evalState.textContent = result
-    ? evaluationBarHasWdl(result.best, game.turn()) ? "WDL · " + (result.source === "lichess-cloud-eval" ? "Lichess" : "Stockfish") : "WDL нет · шкала нейтральная"
+    ? (result.complete === false ? "Предварительно · " : "") + (evaluationBarHasWdl(result.best, game.turn()) ? "WDL · " + (result.source === "lichess-cloud-eval" ? "Lichess" : "Stockfish") : "WDL нет · шкала нейтральная")
     : "Ожидаем расчёт";
 
   const board = rootElement.querySelector(".editor-screen .board-grid") || rootElement.querySelector(".board-grid");
@@ -963,15 +963,23 @@ function analyzeCurrent() {
       fen,
       multipv: expectedPvs,
       depth: QUICK_ANALYSIS_DEPTH,
-      // Intermediate UCI updates are deliberately not published in the one-shot mode.
-      onUpdate: () => {},
+      onUpdate: (lines) => {
+        if (!isCurrentAnalysis()) return;
+        const normalized = lines.map((line) => ({ ...line, fen, positionId, analysisId }));
+        const snapshot = state.analysisController?.acceptProgressLines(normalized, expectedPvs, analysisId);
+        if (!snapshot) return;
+        state.latestPublishedSnapshot = snapshot;
+        applyDisplayedSnapshot(snapshot);
+        renderEngineViews();
+        if (snapshot.creative && snapshot.best && snapshot.second) markStartupOnce("first-safe-three-recommendations");
+      },
       onComplete: (lines) => {
         if (!isCurrentAnalysis()) return;
-        if (!acceptCandidateSnapshot(lines, fen, expectedPvs, analysisId) || !publishFinalResult()) {
-          state.analysisController?.fail("Stockfish не вернул полный согласованный MultiPV-снимок на глубине 5 ply.");
+        if (!acceptCandidateSnapshot(lines, fen, expectedPvs, analysisId, { allowPartial: true }) || !publishFinalResult()) {
+          state.analysisController?.fail("Stockfish не вернул валидный префикс линий на глубине 5 ply.");
           state.engineStatus = "Ошибка Stockfish";
           renderEngineViews();
-          showToast("Не удалось подтвердить полный расчёт на глубине 5 ply.");
+          showToast("Stockfish не подтвердил ни одной валидной линии на глубине 5 ply.");
           return;
         }
         state.engineStatus = "Одноразовый расчёт завершён";
@@ -1166,11 +1174,20 @@ function scheduleEditorPreview(delay = 280) {
       fen,
       multipv: candidatePvs,
       depth: QUICK_ANALYSIS_DEPTH,
-      onUpdate: () => {},
+      onUpdate: (lines) => {
+        if (!isCurrent()) return;
+        const normalized = lines.map((line) => ({ ...line, fen, positionId, analysisId }));
+        const snapshot = state.analysisController?.acceptProgressLines(normalized, candidatePvs, analysisId);
+        if (!snapshot) return;
+        state.latestPublishedSnapshot = snapshot;
+        applyDisplayedSnapshot(snapshot);
+        activeEditor.status = "Предварительные линии Stockfish";
+        renderEngineViews();
+      },
       onComplete: (lines) => {
         if (!isCurrent()) return;
-        if (!acceptCandidateSnapshot(lines, fen, candidatePvs, analysisId) || !publishFinalResult()) {
-          state.analysisController?.fail("Stockfish не вернул полный согласованный MultiPV-снимок на глубине 5 ply.");
+        if (!acceptCandidateSnapshot(lines, fen, candidatePvs, analysisId, { allowPartial: true }) || !publishFinalResult()) {
+          state.analysisController?.fail("Stockfish не вернул валидный префикс линий на глубине 5 ply.");
           activeEditor.status = "Ошибка расчёта Stockfish";
           renderEngineViews();
           return;

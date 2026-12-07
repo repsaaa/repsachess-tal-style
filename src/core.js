@@ -130,9 +130,9 @@ export function isValidStockfishLine(positionFen, line, positionId = null) {
   }
 }
 
-export function isCompleteMultiPvSnapshot(lines, expectedPvs, positionId = null, positionFen = null) {
+export function isValidMultiPvPrefix(lines, expectedPvs, positionId = null, positionFen = null) {
   if (!Array.isArray(lines) || !Number.isInteger(expectedPvs) || expectedPvs < 1 ||
-      lines.length !== expectedPvs) return false;
+      lines.length < 1 || lines.length > expectedPvs) return false;
   const depth = Number(lines[0]?.depth);
   if (!Number.isInteger(depth) || depth < 1) return false;
   let snapshotFen = positionFen || lines.find((line) => line?.fen)?.fen || null;
@@ -150,6 +150,11 @@ export function isCompleteMultiPvSnapshot(lines, expectedPvs, positionId = null,
     }
     return isValidStockfishLine(snapshotFen, line, snapshotId);
   });
+}
+
+export function isCompleteMultiPvSnapshot(lines, expectedPvs, positionId = null, positionFen = null) {
+  return Array.isArray(lines) && Number.isInteger(expectedPvs) && lines.length === expectedPvs &&
+    isValidMultiPvPrefix(lines, expectedPvs, positionId, positionFen);
 }
 
 export function evaluationLoss(best, candidate) {

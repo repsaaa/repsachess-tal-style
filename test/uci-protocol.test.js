@@ -34,7 +34,7 @@ function ready(engine, worker) {
   assert.equal(engine.ready, true);
 }
 
-test("UCI rejects mixed-depth or bound-only MultiPV as a final result", () => {
+test("UCI finalizes the deepest contiguous rank prefix and never mixes depths", () => {
   const runtime = installWorker();
   const engine = new UciEngine("stockfish.js");
   let finalLines = null;
@@ -46,8 +46,8 @@ test("UCI rejects mixed-depth or bound-only MultiPV as a final result", () => {
     worker.emit("info depth 10 multipv 1 score cp 25 pv e2e4 e7e5");
     worker.emit("info depth 9 multipv 2 score cp 18 pv d2d4 d7d5");
     worker.emit("bestmove e2e4");
-    assert.equal(finalLines, null);
-    assert.match(error, /полный и сопоставимый MultiPV/i);
+    assert.deepEqual(finalLines.map((line) => [line.depth, line.multipv]), [[10, 1]]);
+    assert.equal(error, "", "a valid best line remains usable when later ranks do not form the same-depth prefix");
   } finally {
     engine.terminate();
     runtime.restore();
@@ -75,7 +75,7 @@ test("UCI chooses the latest complete same-depth MultiPV snapshot", () => {
   }
 });
 
-test("fixed depth-five search publishes only after one complete same-depth MultiPV and then stops", () => {
+test("fixed depth-five search streams contiguous prefixes, finalizes available lines, and then stops", () => {
   const runtime = installWorker();
   const engine = new UciEngine("stockfish.js");
   let finalLines = null;
@@ -87,8 +87,9 @@ test("fixed depth-five search publishes only after one complete same-depth Multi
     ready(engine, worker);
     assert.ok(worker.commands.includes("go depth 5"));
     worker.emit("info depth 5 multipv 1 score cp 40 pv e2e4 e7e5");
+    assert.deepEqual(finalLines, null, "depth-five best line is provisional until bestmove");
     worker.emit("info depth 5 multipv 2 score cp 35 pv d2d4 d7d5");
-    assert.equal(finalLines, null, "partial rows do not complete the one-shot result");
+    assert.equal(finalLines, null, "a provisional prefix is not confused with a final callback");
     worker.emit("info depth 5 multipv 3 score cp 30 pv g1f3 d7d5");
     worker.emit("bestmove e2e4");
     assert.equal(partialCalls, 3, "UCI may stream internal rows to the caller");
@@ -97,6 +98,27 @@ test("fixed depth-five search publishes only after one complete same-depth Multi
     worker.emit("info depth 6 multipv 1 score cp -200 pv d2d4 d7d5");
     assert.equal(finalLines[0].depth, 5, "late engine output cannot change the completed snapshot");
     assert.equal(worker.commands.filter((command) => command.startsWith("go depth ")).length, 1);
+  } finally {
+    engine.terminate();
+    runtime.restore();
+  }
+});
+
+test("UCI returns a valid depth-five prefix if Stockfish stops before every requested MultiPV row", () => {
+  const runtime = installWorker();
+  const engine = new UciEngine("stockfish.js");
+  let finalLines = null;
+  let error = "";
+  try {
+    engine.requestAnalysis({ fen: START, multipv: 10, depth: 5,
+      onComplete: (lines) => { finalLines = lines; }, onError: (message) => { error = message; } });
+    const worker = runtime.workers[0];
+    ready(engine, worker);
+    worker.emit("info depth 5 multipv 1 score cp 40 pv e2e4 e7e5");
+    worker.emit("info depth 5 multipv 2 score cp 35 pv d2d4 d7d5");
+    worker.emit("bestmove e2e4");
+    assert.deepEqual(finalLines.map((line) => [line.depth, line.multipv, line.uci]), [[5, 1, "e2e4"], [5, 2, "d2d4"]]);
+    assert.equal(error, "");
   } finally {
     engine.terminate();
     runtime.restore();
@@ -175,7 +197,7 @@ test("UCI rejects an illegal continuation inside a returned PV", () => {
     ready(engine, worker);
     worker.emit("info depth 10 multipv 1 score cp 20 pv e2e4 a1a8");
     worker.emit("bestmove e2e4");
-    assert.match(error, /полный и сопоставимый MultiPV/i);
+    assert.match(error, /ни одной валидной линии/i);
   } finally {
     engine.terminate();
     runtime.restore();

@@ -12,6 +12,7 @@ import {
   groupMoveHistory,
   getPositionOutcome,
   isCompleteMultiPvSnapshot,
+  isValidMultiPvPrefix,
   isCandidateSafe,
   positionFromEditor,
   readPrincipalVariation,
@@ -104,6 +105,19 @@ test("rejects empty Stockfish scores instead of interpreting null centipawns as 
   assert.equal(evaluationLoss({ cp: 30, mate: null }, { cp: null, mate: null }), Infinity);
   assert.equal(isCandidateSafe({ cp: 30, mate: null }, { cp: null, mate: null }), false);
   assert.equal(selectStockfishAlternative(lines, { expectedPvs: 4, fen: startFen }), null);
+});
+
+test("accepts only contiguous legal MultiPV prefixes for provisional display", () => {
+  const lines = completedLines(5, [40, 35, 18, 12]);
+  assert.equal(isValidMultiPvPrefix(lines.slice(0, 1), 10, canonicalPositionId(startFen), startFen), true);
+  assert.equal(isValidMultiPvPrefix(lines.slice(0, 2), 10, canonicalPositionId(startFen), startFen), true);
+  assert.equal(isValidMultiPvPrefix(lines.slice(0, 3), 10, canonicalPositionId(startFen), startFen), true);
+  assert.equal(isValidMultiPvPrefix([lines[0], { ...lines[2], multipv: 3 }], 10, canonicalPositionId(startFen), startFen), false,
+    "a rank gap is never treated as a complete provisional prefix");
+  assert.equal(isValidMultiPvPrefix(lines.slice(0, 3).map((line, index) => index === 1 ? { ...line, depth: 4 } : line), 10,
+    canonicalPositionId(startFen), startFen), false, "provisional lines must have one depth");
+  assert.equal(isCompleteMultiPvSnapshot(lines.slice(0, 3), 10, canonicalPositionId(startFen), startFen), false,
+    "prefixes stay distinct from complete MultiPV sets");
 });
 
 test("mate versus centipawn candidates require comparable WDL unless mate fields establish the outcome", () => {

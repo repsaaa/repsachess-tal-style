@@ -202,11 +202,21 @@ export class UciEngine {
       this.active = null;
       if (completed && !completed.cancelled) {
         const snapshots = [...completed.depthSnapshots.entries()].sort((a, b) => a[0] - b[0]);
-        const isCompleteSnapshot = (values) => values.size === completed.expectedPvs &&
-          Array.from({ length: completed.expectedPvs }, (_, index) => values.get(index + 1))
-            .every((entry) => entry && entry.bound === null);
-        const fullSnapshot = snapshots.filter(([, values]) => isCompleteSnapshot(values)).at(-1);
-        const lines = fullSnapshot ? [...fullSnapshot[1].values()].sort((a, b) => a.multipv - b.multipv) : [];
+        const contiguousPrefix = (values) => {
+          const lines = [];
+          for (let rank = 1; rank <= completed.expectedPvs; rank += 1) {
+            const entry = values.get(rank);
+            if (!entry || entry.bound !== null) break;
+            lines.push(entry);
+          }
+          return lines;
+        };
+        const analyzedSnapshots = snapshots.map(([depth, values]) => ({ depth, lines: contiguousPrefix(values) }))
+          .filter((snapshot) => snapshot.lines.length > 0);
+        const targetSnapshot = analyzedSnapshots.find((snapshot) => snapshot.depth === completed.depth);
+        const completeSnapshot = analyzedSnapshots.filter((snapshot) => snapshot.lines.length === completed.expectedPvs).at(-1);
+        const finalSnapshot = targetSnapshot || completeSnapshot || analyzedSnapshots.at(-1);
+        const lines = finalSnapshot?.lines || [];
         const bestmove = line.slice("bestmove ".length).trim().split(/\s+/)[0];
         const legalUciMoves = new Set(new Chess(completed.fen).moves({ verbose: true }).map((move) => move.lan));
         if (bestmove === "(none)" && legalUciMoves.size === 0 && lines.length === 0) completed.onComplete?.([]);
@@ -218,8 +228,8 @@ export class UciEngine {
           completed.onError?.("Stockfish вернул нелегальный ход в principal variation для этой позиции.");
         } else if (lines.length && bestmove.toLowerCase() !== lines[0].uci.toLowerCase()) {
           completed.onError?.("Результат Stockfish не совпал с завершённым MultiPV-снимком.");
-        } else if (lines.length === completed.expectedPvs) completed.onComplete?.(lines);
-        else completed.onError?.("Stockfish не вернул полный и сопоставимый MultiPV-снимок для этой позиции.");
+        } else if (lines.length > 0) completed.onComplete?.(lines);
+        else completed.onError?.("Stockfish не вернул ни одной валидной линии для этой позиции.");
       }
       this.startPending();
     }

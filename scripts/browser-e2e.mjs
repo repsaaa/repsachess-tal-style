@@ -96,11 +96,18 @@ try {
     assert.deepEqual(await page.evaluate((url) => [...new URL(url).searchParams.keys()].sort(), cloudRequests[0]),
       ["fen", "multiPv", "variant"], "request sends only the position and API parameters, without game history or personal data");
     await page.evaluate(() => {
-      window.__fakeStockfish.workers.at(-1).emitSnapshot(5, 9);
+      window.__fakeStockfish.workers.at(-1).emitLine(5, 1);
     });
-    await page.waitForTimeout(80);
-    assert.equal(await page.locator("#best-move").innerText(), "—", "incomplete depth-five MultiPV does not publish");
-    assert.equal(await page.locator(".move-arrow").count(), 0);
+    await page.waitForFunction(() => document.querySelector("#best-move")?.textContent === "e4");
+    assert.equal(await page.locator(".move-arrow.arrow-best").count(), 1, "blue arrow appears as soon as the first legal line arrives");
+    assert.equal(await page.locator(".move-arrow.arrow-second").count(), 0);
+    assert.equal(await page.locator(".move-arrow.arrow-creative").count(), 0);
+    await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emitLine(5, 2));
+    await page.waitForFunction(() => document.querySelector("#second-slot .recommendation-move")?.textContent === "d4");
+    assert.equal(await page.locator(".move-arrow.arrow-second").count(), 1, "gray arrow appears with the second legal line");
+    await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emitSnapshot(5, 9));
+    await page.waitForFunction(() => document.querySelector("#creative-slot .recommendation-move")?.textContent);
+    assert.equal(await page.locator(".move-arrow.arrow-creative").count(), 1, "purple arrow appears only after a safe rank-three-or-lower candidate arrives");
     await page.evaluate(() => {
       const worker = window.__fakeStockfish.workers.at(-1);
       worker.emitLine(5, 10);
@@ -217,11 +224,39 @@ try {
     assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.at(-1)), "go depth 5");
     await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emitSnapshot(5, 9));
     await page.waitForTimeout(50);
-    assert.equal(await page.locator("#best-move").innerText(), "—", "partial local PV pool is not published");
+    assert.equal(await page.locator("#best-move").innerText(), "e4", "the first coherent local line appears before all requested PV rows arrive");
+    assert.equal(await page.locator("#second-slot .recommendation-move").innerText(), "d4",
+      "the second arrow appears as soon as the coherent prefix contains rank two");
+    assert.ok(await page.locator("#creative-slot .recommendation-move").count(),
+      "the purple arrow appears only after a safe rank-three-or-lower candidate arrives");
+    assert.match(await page.locator("#eval-state").innerText(), /Предварительно/,
+      "streamed lines are visibly provisional until bestmove finalizes depth five");
     await page.evaluate(() => { const worker = window.__fakeStockfish.workers.at(-1); worker.emitLine(5, 10); worker.finish(); });
     await page.waitForFunction(() => document.querySelector("#best-move")?.textContent === "e4");
     assert.equal(await page.locator("#eval-state").innerText(), "WDL · Stockfish");
     assert.equal(requests.length, 1, "UCI updates do not repeat Cloud Eval");
+    await context.close();
+  }
+
+  // Local arrows appear rank by rank from real Stockfish info rows, then freeze after depth five.
+  {
+    const { context, page } = await openPage({ width: 390, height: 844 }, { cloud: false, localSearch: false });
+    await page.waitForFunction(() => window.__fakeStockfish.workers.at(-1).go.length > 0);
+    await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emitLine(5, 1));
+    await page.waitForFunction(() => document.querySelector(".move-arrow.arrow-best"));
+    assert.equal(await page.locator(".move-arrow.arrow-second").count(), 0);
+    await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emitLine(5, 2));
+    await page.waitForFunction(() => document.querySelector(".move-arrow.arrow-second"));
+    assert.equal(await page.locator(".move-arrow.arrow-creative").count(), 0);
+    await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emitLine(5, 3));
+    await page.waitForFunction(() => document.querySelector(".move-arrow.arrow-creative"));
+    assert.match(await page.locator("#eval-state").innerText(), /Предварительно/);
+    await page.evaluate(() => window.__fakeStockfish.workers.at(-1).finish());
+    await page.waitForFunction(() => !document.querySelector("#eval-state")?.textContent.includes("Предварительно"));
+    const finalMoves = await page.locator("#best-move, #second-slot .recommendation-move, #creative-slot .recommendation-move").allTextContents();
+    await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emitLine(5, 4));
+    assert.deepEqual(await page.locator("#best-move, #second-slot .recommendation-move, #creative-slot .recommendation-move").allTextContents(), finalMoves,
+      "late updates cannot change the frozen target-depth recommendations");
     await context.close();
   }
 

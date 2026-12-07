@@ -45,9 +45,13 @@ jobs:
           RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
         run: |
           mkdir -p dist
-          gh release download "$RELEASE_TAG" --pattern 'repsachess-android-v*.apk' --dir dist
-          test -n "$(find dist -maxdepth 1 -name 'repsachess-android-v*.apk' -print -quit)"
-          (cd dist && sha256sum repsachess-android-v*.apk repsachess-linux.AppImage > SHA256SUMS.txt)
+          gh release download "$RELEASE_TAG" --pattern 'repsachess-android-v*.apk' --dir dist || true
+          cd dist
+          if compgen -G 'repsachess-android-v*.apk' > /dev/null; then
+            sha256sum repsachess-android-v*.apk repsachess-linux.AppImage > SHA256SUMS.txt
+          else
+            sha256sum repsachess-linux.AppImage > SHA256SUMS.txt
+          fi
       - name: Upload to GitHub release
         env:
           GH_TOKEN: ${{ github.token }}

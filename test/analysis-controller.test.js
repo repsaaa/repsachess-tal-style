@@ -35,7 +35,7 @@ test("a complete snapshot cannot move behind an already published progress depth
   assert.equal(controller.progressSnapshot[0].depth, 30);
 });
 
-test("publishes actual early lines before depth 40 and keeps the last coherent set during deeper MultiPV", () => {
+test("publishes best, second, and only safe creative lines sequentially by coherent depth", () => {
   const controller = new AnalysisController({ fen, config: { maxLoss: 50 }, targetDepth: 40 });
   const first = controller.acceptProgressLines(linesAt(1).slice(0, 1), 4);
   assert.equal(first.best.uci, "e2e4");
@@ -52,10 +52,12 @@ test("publishes actual early lines before depth 40 and keeps the last coherent s
   assert.equal(third.creative.multipv, 3);
   assert.equal(third.objectiveDepth, 1, "early recommendations do not wait for target depth 40");
 
-  assert.equal(controller.acceptProgressLines(linesAt(2).slice(0, 1), 4), null,
-    "a deeper partial rank does not clear or mix with the previous coherent recommendation set");
-  assert.equal(controller.publishedSnapshot.objectiveDepth, 1);
-  assert.equal(controller.publishedSnapshot.second.uci, "d2d4");
+  const deeperBest = controller.acceptProgressLines(linesAt(2).slice(0, 1), 4);
+  assert.equal(deeperBest.objectiveDepth, 2);
+  assert.equal(deeperBest.best.uci, "e2e4");
+  assert.equal(deeperBest.second, null, "a deeper best line is not mixed with second/creative lines from an older depth");
+  const deeperSecond = controller.acceptProgressLines(linesAt(2).slice(0, 2), 4);
+  assert.equal(deeperSecond.second.uci, "d2d4");
   const deeper = controller.acceptProgressLines(linesAt(2).slice(0, 3), 4);
   assert.equal(deeper.objectiveDepth, 2);
   assert.equal(deeper.second.uci, "d2d4");
@@ -66,12 +68,28 @@ test("publishes actual early lines before depth 40 and keeps the last coherent s
   assert.equal(controller.acceptProgressLines(linesAt(2, [-10, -20, -30, -40]), 4), null, "later repeated rows at this depth cannot change the refined result");
   assert.equal(controller.publishedSnapshot.best.cp, 3);
 
-  assert.equal(controller.acceptProgressLines(linesAt(3).slice(0, 1), 4), null);
+  const thirdDepthBest = controller.acceptProgressLines(linesAt(3).slice(0, 1), 4);
+  assert.equal(thirdDepthBest.best.depth, 3);
+  assert.equal(thirdDepthBest.second, null);
   const nextDepth = controller.acceptProgressLines(linesAt(3).slice(0, 3), 4);
   assert.equal(nextDepth.objectiveDepth, 3);
   assert.equal(nextDepth.best.uci, "e2e4");
   assert.equal(nextDepth.second.uci, "d2d4");
   assert.equal(controller.acceptProgressLines(linesAt(2), 4), null, "lower depth is ignored");
+});
+
+test("finalizes a depth-five contiguous prefix when Stockfish returns fewer than requested lines", () => {
+  const controller = new AnalysisController({ fen, config: { profile: "quick", depth: 5, maxLoss: 50 }, targetDepth: 5 });
+  const prefix = linesAt(5).slice(0, 2);
+  assert.equal(controller.acceptObjectiveSnapshot(prefix, 10, controller.analysisId, { allowPartial: true }), true);
+  const final = controller.publishFinal();
+  assert.equal(final.objectiveDepth, 5);
+  assert.equal(final.complete, true, "the fixed-depth search completed");
+  assert.equal(final.completeMultiPv, false, "the engine provided a valid prefix, not every requested candidate");
+  assert.equal(final.best.uci, "e2e4");
+  assert.equal(final.second.uci, "d2d4");
+  assert.equal(final.creative, null, "no third line means no fabricated creative recommendation");
+  assert.equal(controller.acceptProgressLines(linesAt(5), 10), null, "published final recommendations remain frozen");
 });
 
 test("creative line gets at most one refinement after all investigated candidates arrive", () => {
@@ -83,7 +101,9 @@ test("creative line gets at most one refinement after all investigated candidate
   const early = controller.acceptProgressLines(full.slice(0, 3), 10);
   assert.equal(early.creative.multipv, 3);
   for (let count = 4; count < 10; count += 1) {
-    assert.equal(controller.acceptProgressLines(full.slice(0, count), 10), null);
+    const progressive = controller.acceptProgressLines(full.slice(0, count), 10);
+    assert.equal(progressive.candidates.length, count);
+    assert.equal(progressive.creative.multipv, count, "new safe ranks are published as soon as the contiguous prefix grows");
   }
   const refined = controller.acceptProgressLines(full, 10);
   assert.equal(refined.creative.multipv, 10);

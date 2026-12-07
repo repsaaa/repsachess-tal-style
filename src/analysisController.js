@@ -1,4 +1,4 @@
-import { canonicalPositionId, isCompleteMultiPvSnapshot, isValidStockfishLine, selectStockfishAlternative } from "./core.js";
+import { canonicalPositionId, isCompleteMultiPvSnapshot, isValidMultiPvPrefix, isValidStockfishLine, selectStockfishAlternative } from "./core.js";
 
 const COMPLETE_STATES = new Set(["completed", "manual-stop", "error"]);
 let nextAnalysisId = 0;
@@ -21,6 +21,7 @@ export class AnalysisController {
     this.objectiveCurrentDepth = 0;
     this.objectiveDepth = 0;
     this.objectiveSnapshot = null;
+    this.objectiveSnapshotComplete = false;
     this.objectiveExpectedPvs = 0;
     this.progressDepth = 0;
     this.progressLines = new Map();
@@ -57,10 +58,12 @@ export class AnalysisController {
     return true;
   }
 
-  acceptObjectiveSnapshot(lines, expectedPvs, analysisId = this.analysisId) {
+  acceptObjectiveSnapshot(lines, expectedPvs, analysisId = this.analysisId, { allowPartial = false } = {}) {
     if (COMPLETE_STATES.has(this.status) || this.finalResult ||
         analysisId !== this.analysisId || lines?.some((line) => line.analysisId != null && line.analysisId !== this.analysisId) ||
-        !isCompleteMultiPvSnapshot(lines, expectedPvs, this.positionId, this.fen)) return false;
+        !(allowPartial
+          ? isValidMultiPvPrefix(lines, expectedPvs, this.positionId, this.fen)
+          : isCompleteMultiPvSnapshot(lines, expectedPvs, this.positionId, this.fen))) return false;
     const depth = lines[0].depth;
     if (depth < this.progressDepth || depth < this.objectiveDepth ||
         (this.objectiveSnapshot && depth <= this.objectiveDepth)) return false;
@@ -69,6 +72,7 @@ export class AnalysisController {
       fen: this.fen,
       positionId: this.positionId
     })));
+    this.objectiveSnapshotComplete = lines.length === expectedPvs;
     this.objectiveDepth = depth;
     this.objectiveExpectedPvs = expectedPvs;
     this.objectiveCurrentDepth = Math.max(this.objectiveCurrentDepth, depth);
@@ -125,16 +129,10 @@ export class AnalysisController {
     const fullPoolCreativeRefinement = Boolean(previous?.creative && next.creative &&
       previous.creative.uci !== next.creative.uci && prefix.length === expectedPvs &&
       depth < this.targetDepth && this.creativeStageCount < 2);
-    const completePool = prefix.length === expectedPvs;
-
-    // Keep the last published recommendation set intact while a deeper MultiPV
-    // set is still arriving. A new stage is publishable as soon as it has a
-    // verified safe creative candidate, or once the whole requested pool proves
-    // there is none. This avoids mixing depths and prevents arrows disappearing
-    // as ranks 1..N arrive one at a time.
-    const stageReady = !previous || !newDepth || Boolean(next.creative) || completePool;
+    const previousCountAtDepth = previous?.objectiveDepth === depth ? previous.candidates.length : 0;
+    const addedRank = prefix.length > previousCountAtDepth;
     if (earlyCreative || fullPoolCreativeRefinement) this.creativeStageCount += 1;
-    if (!stageReady || (!newDepth && !addedSecond && !earlyCreative && !fullPoolCreativeRefinement)) return null;
+    if (!newDepth && !addedRank && !addedSecond && !earlyCreative && !fullPoolCreativeRefinement) return null;
     this.publishedSnapshot = next;
     return next;
   }
@@ -170,7 +168,9 @@ export class AnalysisController {
     if (partial) {
       if (!this.progressSnapshot?.candidates?.length && !this.progressSnapshot?.length) return false;
     } else if (reason !== "cloud-cache" && (this.objectiveDepth < this.targetDepth ||
-        !isCompleteMultiPvSnapshot(finalSnapshot, this.objectiveExpectedPvs, this.positionId, this.fen))) return false;
+        !(this.objectiveSnapshotComplete
+          ? isCompleteMultiPvSnapshot(finalSnapshot, this.objectiveExpectedPvs, this.positionId, this.fen)
+          : isValidMultiPvPrefix(finalSnapshot, this.objectiveExpectedPvs, this.positionId, this.fen)))) return false;
     if (reason === "cloud-cache" &&
         !isCompleteMultiPvSnapshot(finalSnapshot, this.objectiveExpectedPvs, this.positionId, this.fen)) return false;
     const candidates = partial
@@ -197,6 +197,8 @@ export class AnalysisController {
       second,
       creative,
       candidates,
+      complete: true,
+      completeMultiPv: this.objectiveSnapshotComplete,
       reason,
       partial,
       targetReached: finalDepth >= this.targetDepth,
