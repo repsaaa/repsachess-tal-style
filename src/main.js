@@ -12,6 +12,7 @@ import {
 } from "./core.js";
 import { UciEngine } from "./uciEngine.js";
 import { AnalysisController } from "./analysisController.js";
+import { formatCloudEvaluation, LichessCloudEvalClient } from "./lichessCloudEval.js";
 import { eraseEditorPiece, moveEditorPiece, placeEditorPiece, rememberEditorChange, restoreEditorHistory, setEditorTurn } from "./editor.js";
 import "./style.css";
 
@@ -24,6 +25,7 @@ if (window.top !== window.self) {
 }
 const fullEngineUrl = APP_BASE_PATH + "engine/full/stockfish-19-single.js";
 const engine = new UciEngine(fullEngineUrl);
+const lichessCloudEval = new LichessCloudEvalClient();
 engine.onProgress = (progress) => {
   if (!progress || state.finalResult) return;
   const percent = Math.max(0, Math.min(100, Math.round(Number(progress.percent) * 100)));
@@ -58,6 +60,10 @@ let state = {
   engineDepth: 40,
   engineProfile: "maximum",
   maxLoss: 50,
+  cloudEvalEnabled: (() => {
+    try { return localStorage.getItem("repsachess.cloudEval.enabled") === "true"; } catch { return false; }
+  })(),
+  cloudEvalPreview: null,
   candidates: [],
   resultPositionId: null,
   analysisProgressDepth: 0,
@@ -488,6 +494,53 @@ function creativeRecommendationMarkup() {
     (continuation ? " · " + escapeHtml(continuation) : "") + "</span></div>";
 }
 
+function cloudEvalMarkup() {
+  if (!state.cloudEvalEnabled) return "";
+  let positionId;
+  try { positionId = canonicalPositionId(currentFen()); } catch { return ""; }
+  const preview = state.cloudEvalPreview?.positionId === positionId ? state.cloudEvalPreview : null;
+  let content = '<p class="cloud-preview-message">Проверяем кэш Lichess…</p>';
+  if (preview?.status === "miss") content = '<p class="cloud-preview-message">Для этой позиции сохранённой оценки в кэше нет.</p>';
+  else if (preview?.status === "rate-limited") content = '<p class="cloud-preview-message">Кэш временно ограничил запросы. Локальный анализ продолжается.</p>';
+  else if (preview?.status === "unavailable") content = '<p class="cloud-preview-message">Кэш сейчас недоступен. Локальный анализ продолжается.</p>';
+  else if (preview?.status === "hit") {
+    content = '<div class="cloud-preview-lines">' + preview.lines.map((line, index) => {
+      const continuation = line.moves.slice(1, 5).join(" ");
+      return '<div class="cloud-preview-line"><span>' + (index + 1) + '</span><strong>' + escapeHtml(line.moves[0]) +
+        '</strong><span>' + escapeHtml(formatCloudEvaluation(line, preview.sideToMove)) + '</span>' +
+        (continuation ? '<small>' + escapeHtml(continuation) + '</small>' : "") + "</div>";
+    }).join("") + '</div><p class="cloud-preview-meta">Глубина кэша: ' + preview.depth + ' ply</p>';
+  }
+  return '<section class="cloud-preview" aria-label="Предварительная оценка из кэша Lichess"><div class="cloud-preview-heading">' +
+    '<strong>Кэш Lichess · предварительно</strong><span>Внешние данные, не рекомендации</span></div>' + content +
+    '<small class="cloud-preview-note">Оценку, подсказки и стрелки формирует только локальный Stockfish.</small></section>';
+}
+
+function requestCloudPreview(fen, positionId) {
+  if (!state.cloudEvalEnabled) {
+    state.cloudEvalPreview = null;
+    updateCloudEvalSlot();
+    return;
+  }
+  state.cloudEvalPreview = { positionId, status: "loading" };
+  updateCloudEvalSlot();
+  void lichessCloudEval.request(fen).then((result) => {
+    if (!state.cloudEvalEnabled) return;
+    let activePositionId;
+    try { activePositionId = canonicalPositionId(currentFen()); } catch { return; }
+    if (activePositionId !== positionId) return;
+    state.cloudEvalPreview = { ...result, positionId };
+    updateCloudEvalSlot();
+  });
+}
+
+function updateCloudEvalSlot() {
+  const slot = rootElement.querySelector("#cloud-eval-slot");
+  if (!slot) return;
+  const markup = cloudEvalMarkup();
+  if (slot.innerHTML !== markup) slot.innerHTML = markup;
+}
+
 function engineWaitingMarkup() {
   const result = displayResult();
   if (result || state.analysisPaused || state.backgroundPaused ||
@@ -552,6 +605,7 @@ function renderEngineViews() {
   if (secondSlot) secondSlot.innerHTML = secondRecommendationMarkup();
   const engineWaitSlot = rootElement.querySelector("#engine-wait-slot");
   if (engineWaitSlot) engineWaitSlot.innerHTML = engineWaitingMarkup();
+  updateCloudEvalSlot();
   const creativeSlot = rootElement.querySelector("#creative-slot");
   if (creativeSlot) creativeSlot.innerHTML = creativeRecommendationMarkup();
   const analysisButton = rootElement.querySelector("[data-action='toggle-analysis']");
@@ -629,6 +683,9 @@ function settingsMarkup() {
     '<button class="icon-button" data-action="close-modal" aria-label="Закрыть">×</button></div>' +
     '<div class="setting-row"><div><strong>Stockfish Full</strong><span>Целевая глубина 40 ply</span></div></div>' +
     '<p class="field-hint">Прогресс отображается во время единого полного анализа позиции.</p>' +
+    '<div class="tool-section cloud-setting"><label class="check-option"><input id="cloud-eval-enabled" type="checkbox"' +
+      (state.cloudEvalEnabled ? " checked" : "") + '><span>Необязательный кэш Lichess Cloud Eval</span></label>' +
+      '<p class="field-hint">Если включить, FEN позиции будет отправляться в публичный кэш Lichess один раз за сеанс. Его линии показываются отдельно и не влияют на рекомендации Stockfish.</p></div>' +
     '<div class="setting-row"><div><strong>Допустимая потеря</strong><span>Максимальная разница от лучшего хода</span></div>' +
     '<output id="loss-value">' + (state.maxLoss / 100).toFixed(2) + "</output></div>" +
     '<input id="loss-control" type="range" min="0" max="50" step="5" value="' + state.maxLoss + '">' +
@@ -746,6 +803,7 @@ function render() {
     '<div id="engine-wait-slot">' + engineWaitingMarkup() + "</div>",
     '<div id="second-slot">' + secondRecommendationMarkup() + "</div>",
     '<div id="creative-slot">' + creativeRecommendationMarkup() + "</div>",
+    '<div id="cloud-eval-slot">' + cloudEvalMarkup() + "</div>",
     '<div class="recommendation-footer"><span>Сторона хода</span><strong>' + turn + "</strong></div></section>",
     '</aside>',
     '<div class="history-panel"><div class="panel-heading"><div><p class="eyebrow">ПАРТИЯ</p><h2>Ходы и варианты</h2></div>',
@@ -850,6 +908,7 @@ function analyzeCurrent() {
   state.finalResult = null;
   const retainedSnapshot = state.latestPublishedSnapshot?.positionId === positionId && state.latestPublishedSnapshot.configKey === configKey
     ? state.latestPublishedSnapshot : null;
+  requestCloudPreview(fen, positionId);
   state.displayedDepthFloor = retainedSnapshot?.objectiveDepth || 0;
   applyDisplayedSnapshot(retainedSnapshot);
   state.objectiveBest = state.best;
@@ -1043,6 +1102,7 @@ function scheduleEditorPreview(delay = 280) {
   }
   const retainedSnapshot = state.latestPublishedSnapshot?.positionId === positionId && state.latestPublishedSnapshot.configKey === configKey
     ? state.latestPublishedSnapshot : null;
+  requestCloudPreview(fen, positionId);
   state.displayedDepthFloor = retainedSnapshot?.objectiveDepth || 0;
   state.analysisController = new AnalysisController({
     analysisId,
@@ -1347,6 +1407,9 @@ function handleAction(action) {
     state.engineProfile = document.querySelector("#engine-profile")?.value || state.engineProfile;
     state.engineDepth = Number(document.querySelector("#depth-control")?.value || state.engineDepth);
     state.maxLoss = Number(document.querySelector("#loss-control")?.value || state.maxLoss);
+    state.cloudEvalEnabled = Boolean(document.querySelector("#cloud-eval-enabled")?.checked);
+    state.cloudEvalPreview = null;
+    try { localStorage.setItem("repsachess.cloudEval.enabled", String(state.cloudEvalEnabled)); } catch { /* optional preference */ }
     state.modal = null;
     renderThenAnalyze();
     return;

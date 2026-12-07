@@ -93,7 +93,7 @@ public final class MainActivity extends Activity {
                 if ("/".equals(path) || "/index.html".equals(path)) {
                     try {
                         Map<String, String> headers = new HashMap<>();
-                        headers.put("Content-Security-Policy", "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-src 'none'; frame-ancestors 'none'");
+                        headers.put("Content-Security-Policy", "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' https://lichess.org; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-src 'none'; frame-ancestors 'none'");
                         headers.put("X-Frame-Options", "DENY");
                         headers.put("X-Content-Type-Options", "nosniff");
                         headers.put("Cache-Control", "no-store");

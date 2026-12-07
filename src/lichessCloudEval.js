@@ -1,0 +1,160 @@
+import { Chess } from "chess.js";
+import { canonicalPositionId, validatePositionFen } from "./core.js";
+
+const ENDPOINT = "https://lichess.org/api/cloud-eval";
+const MINIMUM_COOLDOWN_MS = 60_000;
+const MULTI_PV = 3;
+
+function retryDelayMs(headers, now) {
+  let delay = 0;
+  const retryAfter = headers?.get?.("Retry-After");
+  if (retryAfter) {
+    const seconds = Number(retryAfter);
+    if (Number.isFinite(seconds)) delay = Math.max(delay, seconds * 1000);
+    else {
+      const date = Date.parse(retryAfter);
+      if (Number.isFinite(date)) delay = Math.max(delay, date - now);
+    }
+  }
+  const reset = Number(headers?.get?.("X-RateLimit-Reset"));
+  if (Number.isFinite(reset) && reset > 0) {
+    const resetMs = reset > 1e12 ? reset : reset * 1000;
+    delay = Math.max(delay, resetMs - now);
+  }
+  return Math.max(MINIMUM_COOLDOWN_MS, delay);
+}
+
+function parseEvaluationLine(raw, fen) {
+  if (!raw || typeof raw.moves !== "string") return null;
+  const tokens = raw.moves.trim().split(/\s+/).filter(Boolean);
+  if (!tokens.length || (raw.cp == null) === (raw.mate == null)) return null;
+  const value = Number(raw.cp ?? raw.mate);
+  if (!Number.isInteger(value)) return null;
+  if (raw.cp != null && !Number.isFinite(Number(raw.cp))) return null;
+
+  const game = new Chess(fen);
+  const san = [];
+  for (const token of tokens) {
+    if (!/^[a-h][1-8][a-h][1-8][qrbn]?$/i.test(token)) return null;
+    try {
+      const move = game.move({
+        from: token.slice(0, 2),
+        to: token.slice(2, 4),
+        ...(token[4] ? { promotion: token[4].toLowerCase() } : {})
+      });
+      if (!move) return null;
+      san.push(move.san);
+    } catch {
+      return null;
+    }
+  }
+  return Object.freeze({
+    moves: Object.freeze(san),
+    uci: tokens[0].toLowerCase(),
+    cp: raw.cp == null ? null : Number(raw.cp),
+    mate: raw.mate == null ? null : Number(raw.mate)
+  });
+}
+
+/** A session-only, deduplicating, serialized client. Cloud data is never engine output. */
+export class LichessCloudEvalClient {
+  constructor({ fetchImpl = globalThis.fetch?.bind(globalThis), now = Date.now, endpoint = ENDPOINT } = {}) {
+    this.fetchImpl = fetchImpl;
+    this.now = now;
+    this.endpoint = endpoint;
+    this.cache = new Map();
+    this.queue = [];
+    this.active = false;
+    this.cooldownUntil = 0;
+  }
+
+  request(fen) {
+    let normalizedFen;
+    let positionId;
+    try {
+      normalizedFen = validatePositionFen(fen).fen();
+      positionId = canonicalPositionId(normalizedFen);
+    } catch {
+      return Promise.resolve(Object.freeze({ status: "invalid" }));
+    }
+    if (this.cache.has(positionId)) return this.cache.get(positionId);
+
+    let resolveRequest;
+    const promise = new Promise((resolve) => { resolveRequest = resolve; });
+    this.cache.set(positionId, promise);
+    this.queue.push({ fen: normalizedFen, positionId, resolve: resolveRequest });
+    void this.drain();
+    return promise;
+  }
+
+  async drain() {
+    if (this.active) return;
+    this.active = true;
+    try {
+      while (this.queue.length) {
+        const job = this.queue.shift();
+        if (this.now() < this.cooldownUntil) {
+          job.resolve(Object.freeze({ status: "rate-limited", retryAt: this.cooldownUntil }));
+          continue;
+        }
+        job.resolve(await this.fetchPosition(job));
+      }
+    } finally {
+      this.active = false;
+      if (this.queue.length) void this.drain();
+    }
+  }
+
+  async fetchPosition({ fen, positionId }) {
+    if (typeof this.fetchImpl !== "function") return Object.freeze({ status: "unavailable" });
+    const url = new URL(this.endpoint);
+    url.searchParams.set("fen", fen);
+    url.searchParams.set("multiPv", String(MULTI_PV));
+    url.searchParams.set("variant", "standard");
+    try {
+      const response = await this.fetchImpl(url, {
+        method: "GET",
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(10_000)
+      });
+      if (response.status === 404) return Object.freeze({ status: "miss" });
+      if (response.status === 429) {
+        this.cooldownUntil = this.now() + retryDelayMs(response.headers, this.now());
+        return Object.freeze({ status: "rate-limited", retryAt: this.cooldownUntil });
+      }
+      if (!response.ok) return Object.freeze({ status: "unavailable" });
+      const data = await response.json();
+      if (data?.fen && canonicalPositionId(data.fen) !== positionId) return Object.freeze({ status: "unavailable" });
+      if (!Number.isInteger(data?.depth) || data.depth < 1 || !Array.isArray(data.pvs)) {
+        return Object.freeze({ status: "miss" });
+      }
+      const game = new Chess(fen);
+      const sideToMove = game.turn();
+      const lines = data.pvs.slice(0, MULTI_PV).map((line) => parseEvaluationLine(line, fen)).filter(Boolean);
+      if (!lines.length) return Object.freeze({ status: "miss" });
+      return Object.freeze({
+        status: "hit",
+        positionId,
+        depth: data.depth,
+        knodes: Number.isFinite(Number(data.knodes)) ? Number(data.knodes) : null,
+        sideToMove,
+        lines: Object.freeze(lines)
+      });
+    } catch {
+      return Object.freeze({ status: "unavailable" });
+    }
+  }
+}
+
+export function formatCloudEvaluation(line, sideToMove) {
+  if (!line) return "—";
+  const perspective = sideToMove === "b" ? -1 : 1;
+  if (Number.isInteger(line.mate)) {
+    const mate = line.mate * perspective;
+    return mate > 0 ? "M" + mate : "−M" + Math.abs(mate);
+  }
+  if (!Number.isInteger(line.cp)) return "—";
+  const cp = line.cp * perspective;
+  const pawns = (Math.abs(cp) / 100).toFixed(2);
+  return cp > 0 ? "+" + pawns : cp < 0 ? "−" + pawns : "0.00";
+}

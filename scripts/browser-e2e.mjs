@@ -75,8 +75,8 @@ const initFakeWorker = () => {
   window.Worker = FakeWorker;
 };
 
-async function newPage(viewport, { touch = false } = {}) {
-  const context = await browser.newContext({ viewport, deviceScaleFactor: 1, hasTouch: touch, isMobile: touch });
+async function newPage(viewport, { touch = false, serviceWorkers = "allow" } = {}) {
+  const context = await browser.newContext({ viewport, deviceScaleFactor: 1, hasTouch: touch, isMobile: touch, serviceWorkers });
   const page = await context.newPage();
   await page.addInitScript(initFakeWorker);
   await page.goto(baseUrl, { waitUntil: "networkidle" });
@@ -342,6 +342,53 @@ try {
     await context.close();
   }
 
+  // Cloud Eval is opt-in and displayed only in its own preview; it cannot set local moves or arrows.
+  {
+    const { context, page } = await newPage({ width: 390, height: 844 }, { serviceWorkers: "block" });
+    const cloudRequests = [];
+    await context.route("https://lichess.org/api/cloud-eval**", async (route) => {
+      const requestUrl = new URL(route.request().url());
+      const fen = requestUrl.searchParams.get("fen");
+      cloudRequests.push({ fen, multiPv: requestUrl.searchParams.get("multiPv") });
+      const blackToMove = fen.split(" ")[1] === "b";
+      const pvs = blackToMove
+        ? [{ moves: "c7c5 g1f3", cp: 10 }, { moves: "e7e5 g1f3", cp: 15 }]
+        : [{ moves: "d2d4 d7d5", cp: 75 }, { moves: "e2e4 e7e5", cp: 0 }];
+      await route.fulfill({ status: 200, headers: { "Access-Control-Allow-Origin": "*", "Content-Type": "application/json" },
+        body: JSON.stringify({ fen, depth: 32, knodes: 10000, pvs }) });
+    });
+    await page.getByRole("button", { name: "Меню" }).click();
+    await page.getByRole("button", { name: "Настройки анализа" }).click();
+    await page.getByRole("checkbox", { name: /необязательный кэш lichess cloud eval/i }).check();
+    await page.getByRole("button", { name: "Сохранить настройки" }).click();
+    await page.getByText("Кэш Lichess · предварительно", { exact: true }).waitFor();
+    await page.locator(".cloud-preview-line strong").first().waitFor();
+    assert.equal(await page.locator(".cloud-preview-line strong").first().innerText(), "d4");
+    assert.equal(await page.locator("#best-move").innerText(), "—", "cloud candidate does not become a Stockfish recommendation");
+    assert.equal(await page.locator(".move-arrow").count(), 0, "cloud candidate does not draw recommendation arrows");
+    assert.equal(cloudRequests.length, 1);
+    assert.equal(cloudRequests[0].multiPv, "3");
+
+    await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emitSnapshot(8, 10));
+    await page.waitForFunction(() => document.querySelector("#best-move")?.textContent === "e4");
+    for (let depth = 9; depth <= 12; depth += 1) {
+      await page.evaluate((value) => window.__fakeStockfish.workers.at(-1).emitSnapshot(value, 10), depth);
+    }
+    assert.equal(cloudRequests.length, 1, "Stockfish progress ticks never issue Cloud Eval requests");
+
+    await page.getByRole("button", { name: "Меню" }).click();
+    await page.getByRole("button", { name: "Настройки анализа" }).click();
+    await page.getByRole("checkbox", { name: /необязательный кэш lichess cloud eval/i }).check();
+    await page.getByRole("button", { name: "Сохранить настройки" }).click();
+    await page.waitForTimeout(100);
+    assert.equal(cloudRequests.length, 1, "reanalysis of the same FEN reuses the session cache");
+
+    assert.equal(await page.locator(".cloud-preview-line strong").first().innerText(), "d4");
+    assert.equal(await page.locator("#best-move").innerText(), "e4", "local Stockfish independently owns the blue recommendation");
+    assert.equal(cloudRequests.length, 1);
+    await context.close();
+  }
+
   // Responsive smoke across the small-phone, tablet, laptop and large-monitor sizes.
   for (const viewport of [
     { width: 320, height: 700 }, { width: 360, height: 800 },
@@ -366,7 +413,7 @@ try {
     await context.close();
   }
 
-  console.log("Browser E2E passed in " + (pages ? "GitHub Pages base-path" : "root") + " mode: SVG geometry, staged #1/#2/#3–10, same-depth stability, final button removal, position change, final depth, manual stop/resume, background resume, flip, editor apply, mouse/touch and responsive viewports.");
+console.log("Browser E2E passed in " + (pages ? "GitHub Pages base-path" : "root") + " mode: SVG geometry, staged #1/#2/#3–10, same-depth stability, final button removal, position change, final depth, manual stop/resume, background resume, flip, editor apply, mouse/touch, Cloud Eval isolation/cache reuse and responsive viewports.");
 } finally {
   await browser.close();
   await server.close();
