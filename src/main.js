@@ -7,6 +7,7 @@ import {
   formatEvaluation,
   groupMoveHistory,
   getPositionOutcome,
+  selectStockfishAlternative,
   positionFromEditor,
   readPrincipalVariation,
   validatePositionFen
@@ -50,6 +51,8 @@ let state = {
   analysisId: 0,
   analysisController: null,
   finalResult: null,
+  latestCompleteSnapshot: null,
+  currentSearchDepth: 0,
   objectiveBest: null,
   objectiveSecond: null,
   liveObjectiveDepth: 0,
@@ -65,6 +68,7 @@ let state = {
   second: null,
   creative: null,
   analysisPaused: false,
+  backgroundPaused: false,
   arrowVisibility: { best: true, second: true, creative: true },
   modal: null,
   editor: null,
@@ -106,8 +110,10 @@ function prepareResultPosition(fen) {
     state.resultPositionId = positionId;
     state.analysisController = null;
     state.finalResult = null;
+    state.latestCompleteSnapshot = null;
     state.candidates = [];
     state.analysisProgressDepth = 0;
+    state.currentSearchDepth = 0;
     state.liveObjectiveDepth = 0;
     state.objectiveBest = null;
     state.objectiveSecond = null;
@@ -123,6 +129,21 @@ function hasCompleteMultiPvSnapshot(lines, expectedPvs) {
     line.multipv === index + 1 && line.depth === lines[0]?.depth && line.bound == null);
 }
 
+function displayResult() {
+  let positionId;
+  try { positionId = canonicalPositionId(analysisFen()); } catch { return null; }
+  if (state.finalResult?.positionId === positionId) return state.finalResult;
+  if (state.latestCompleteSnapshot?.positionId === positionId) return state.latestCompleteSnapshot;
+  return null;
+}
+
+function applyDisplayedSnapshot(snapshot) {
+  state.best = snapshot?.best || null;
+  state.second = snapshot?.second || null;
+  state.creative = snapshot?.creative || null;
+  state.candidates = snapshot ? [...snapshot.candidates] : [];
+}
+
 function acceptCandidateSnapshot(lines, fen, expectedPvs) {
   const positionId = prepareResultPosition(fen);
   const normalized = lines.map((line) => ({ ...line, fen, positionId }));
@@ -131,11 +152,32 @@ function acceptCandidateSnapshot(lines, fen, expectedPvs) {
   const controller = state.analysisController;
   if (!controller || controller.positionId !== positionId) return false;
   if (!controller.acceptObjectiveSnapshot(normalized, expectedPvs)) return false;
-  state.candidates = normalized;
-  state.objectiveBest = normalized[0] || null;
-  state.objectiveSecond = normalized[1] || null;
+  const candidates = controller.objectiveSnapshot;
+  const best = candidates[0] || null;
+  const second = candidates[1] || null;
+  const creative = selectStockfishAlternative(candidates, {
+    expectedPvs,
+    positionId,
+    fen,
+    maxLoss: Number.isFinite(Number(controller.config.maxLoss)) ? Number(controller.config.maxLoss) : 50
+  });
+  state.latestCompleteSnapshot = Object.freeze({
+    analysisId: controller.analysisId,
+    positionId,
+    configKey: controller.configKey,
+    expectedPvs,
+    objectiveDepth: controller.objectiveDepth,
+    best,
+    second,
+    creative,
+    candidates
+  });
+  applyDisplayedSnapshot(state.latestCompleteSnapshot);
+  state.objectiveBest = best;
+  state.objectiveSecond = second;
   state.analysisProgressDepth = controller.objectiveDepth;
   state.liveObjectiveDepth = Math.max(state.liveObjectiveDepth, controller.objectiveDepth);
+  state.currentSearchDepth = Math.max(state.currentSearchDepth, controller.objectiveDepth);
   return true;
 }
 
@@ -149,16 +191,25 @@ function publishFinalResult(reason = "target-reached") {
   const result = controller.publishFinal({ reason });
   if (!result) return false;
   state.finalResult = result;
-  state.best = result.best;
-  state.second = result.second;
-  state.candidates = [...result.candidates];
-  state.creative = result.creative;
+  state.latestCompleteSnapshot = result;
+  applyDisplayedSnapshot(result);
   state.analysisProgressDepth = result.objectiveDepth;
   return true;
 }
 
 function currentAnalysisConfig() {
   return { profile: state.engineProfile, depth: state.engineDepth, maxLoss: state.maxLoss, engine: engine.profile };
+}
+
+function resumeSnapshotIntoController(controller, positionId) {
+  const snapshot = state.latestCompleteSnapshot;
+  if (!snapshot || snapshot.positionId !== positionId || snapshot.configKey !== controller.configKey) return false;
+  const expectedPvs = snapshot.expectedPvs || snapshot.candidates.length;
+  if (controller.acceptObjectiveSnapshot(snapshot.candidates, expectedPvs)) {
+    state.analysisProgressDepth = controller.objectiveDepth;
+    return true;
+  }
+  return false;
 }
 
 function toggleAnalysisPause() {
@@ -245,7 +296,8 @@ function arrowPoints(uci) {
 }
 
 function arrowSvgContent() {
-  if (!state.finalResult) return '<defs></defs>';
+  const result = displayResult();
+  if (!result) return '<defs></defs>';
   const arrows = [];
   const add = (candidate, className, marker, offset = 0) => {
     const point = arrowPoints(candidate?.uci);
@@ -255,23 +307,27 @@ function arrowSvgContent() {
     const length = Math.hypot(dx, dy) || 1;
     const ox = (-dy / length) * offset;
     const oy = (dx / length) * offset;
+    const trimStart = 0.16;
+    const trimEnd = 0.20;
     arrows.push(
-      '<line class="move-arrow ' + className + '" x1="' + (point.x1 + ox) + '" y1="' + (point.y1 + oy) +
-      '" x2="' + (point.x2 + ox) + '" y2="' + (point.y2 + oy) + '" marker-end="url(#' + marker + ')" />'
+      '<line class="move-arrow ' + className + '" x1="' + (point.x1 + dx / length * trimStart + ox) +
+      '" y1="' + (point.y1 + dy / length * trimStart + oy) +
+      '" x2="' + (point.x2 - dx / length * trimEnd + ox) +
+      '" y2="' + (point.y2 - dy / length * trimEnd + oy) + '" marker-end="url(#' + marker + ')" />'
     );
   };
-  const best = state.finalResult.best;
-  const second = state.finalResult.second;
-  const creative = state.finalResult.creative;
+  const best = result.best;
+  const second = result.second;
+  const creative = result.creative;
   if (state.arrowVisibility.best) add(best, "arrow-best", "arrow-blue");
   if (state.arrowVisibility.second && second?.uci !== best?.uci) add(second, "arrow-second", "arrow-gray");
   if (state.arrowVisibility.creative && creative?.uci) {
     const overlaps = creative.uci === best?.uci || creative.uci === second?.uci;
     add(creative, "arrow-creative" + (overlaps ? " arrow-creative-overlap" : ""), "arrow-violet", overlaps ? 0.18 : 0);
   }
-  return '<defs><marker id="arrow-blue" markerWidth="5" markerHeight="5" refX="3.9" refY="2.5" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L5,2.5 L0,5 z" fill="#4ba5ff"/></marker>' +
-    '<marker id="arrow-gray" markerWidth="5" markerHeight="5" refX="3.9" refY="2.5" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L5,2.5 L0,5 z" fill="#c4cbd0"/></marker>' +
-    '<marker id="arrow-violet" markerWidth="5" markerHeight="5" refX="3.9" refY="2.5" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L5,2.5 L0,5 z" fill="#b487ff"/></marker></defs>' +
+  return '<defs><marker id="arrow-blue" markerWidth="0.16" markerHeight="0.16" refX="0.12" refY="0.08" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L0.16,0.08 L0,0.16 z" fill="#4ba5ff"/></marker>' +
+    '<marker id="arrow-gray" markerWidth="0.16" markerHeight="0.16" refX="0.12" refY="0.08" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L0.16,0.08 L0,0.16 z" fill="#c4cbd0"/></marker>' +
+    '<marker id="arrow-violet" markerWidth="0.16" markerHeight="0.16" refX="0.12" refY="0.08" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L0.16,0.08 L0,0.16 z" fill="#b487ff"/></marker></defs>' +
     arrows.join("");
 }
 
@@ -378,14 +434,22 @@ function moveSan(fen, uci) {
 function renderCandidates() {
   if (!state.candidates.length) {
     return '<div class="empty-analysis"><span class="pulse-dot"></span><span>' +
-      escapeHtml(state.engineStatus) + "</span></div>";
+      (state.analysisPaused
+        ? "Анализ приостановлен. Полного набора рекомендаций пока нет."
+        : "Идёт анализ · текущая глубина " + state.currentSearchDepth + "/" + state.engineDepth +
+          ". Полного набора рекомендаций пока нет.") + "</span></div>";
   }
   const fen = analysisFen();
-  return (!state.finalResult ? '<p class="candidate-note">Предварительные линии · пока не окончательные рекомендации.</p>' : "") +
+  const result = displayResult();
+  return (!state.finalResult ? '<p class="candidate-note">' +
+      (state.analysisPaused && result?.partial
+        ? "Частичный результат · снимок глубины " + result.objectiveDepth + "/" + state.engineDepth
+        : "Предварительно · последний полный снимок " + result?.objectiveDepth + "/" + state.engineDepth +
+          " · поиск " + state.currentSearchDepth + "/" + state.engineDepth) + "</p>" : "") +
     '<div class="candidate-list">' + state.candidates.slice(0, 10).map((candidate, index) => {
     const san = moveSan(fen, candidate.uci);
-    const selected = state.finalResult?.creative?.uci === candidate.uci ? " candidate-creative" :
-      state.finalResult?.best?.uci === candidate.uci ? " candidate-best" : "";
+    const selected = result?.creative?.uci === candidate.uci ? " candidate-creative" :
+      result?.best?.uci === candidate.uci ? " candidate-best" : "";
     return '<div class="candidate-row' + selected + '">' +
       '<span class="candidate-number">' + String(index + 1).padStart(2, "0") + "</span>" +
       '<span class="candidate-san">' + escapeHtml(san) + "</span>" +
@@ -416,32 +480,38 @@ function renderMoveHistory() {
 }
 
 function secondRecommendationMarkup() {
-  if (!state.second?.uci) return "";
+  const result = displayResult();
+  if (!result?.second?.uci) return "";
   return '<div class="recommendation-item second-item"><span class="recommendation-label"><span class="legend-dot gray-dot"></span>Второй ход · Stockfish №2</span>' +
-    '<strong class="recommendation-move">' + escapeHtml(moveSan(analysisFen(), state.second.uci)) + "</strong>" +
-    '<span class="recommendation-eval">' + escapeHtml(formatEvaluation(state.second, new Chess(analysisFen()).turn())) + " · Stockfish</span></div>";
+    '<strong class="recommendation-move">' + escapeHtml(moveSan(analysisFen(), result.second.uci)) + "</strong>" +
+    '<span class="recommendation-eval">' + escapeHtml(formatEvaluation(result.second, new Chess(analysisFen()).turn())) + " · Stockfish</span></div>";
 }
 
 function creativeRecommendationMarkup() {
-  const candidate = state.finalResult?.creative;
+  const result = displayResult();
+  const candidate = result?.creative;
   if (!candidate?.uci) {
     const message = state.finalResult
       ? "Безопасный вариант Stockfish после №2 не найден."
-      : "Вариант Stockfish появится после полного анализа.";
+      : result
+        ? "В этом полном снимке безопасный вариант после №2 не найден."
+        : "Идёт анализ. Без полного снимка безопасный вариант не показывается.";
     return '<div class="creative-empty"><span class="legend-dot violet-dot"></span><span>' + message + "</span></div>";
   }
   const move = moveSan(analysisFen(), candidate.uci);
   const sideToMove = new Chess(analysisFen()).turn();
-  const lossDisplay = formatEvaluationDelta(state.finalResult.best, candidate, sideToMove);
+  const lossDisplay = formatEvaluationDelta(result.best, candidate, sideToMove);
   return '<div class="recommendation-item creative-item"><span class="recommendation-label"><span class="legend-dot violet-dot"></span>' +
-    "Творческий слот · Stockfish №" + candidate.multipv + "</span>" +
+    "Безопасный ход · Stockfish №" + candidate.multipv + "</span>" +
     '<strong class="recommendation-move">' + escapeHtml(move) + "</strong>" +
     '<span class="recommendation-eval">' + escapeHtml(formatEvaluation(candidate, sideToMove)) +
     " · Stockfish №" + candidate.multipv + " · " + escapeHtml(lossDisplay) +
-    " · глубина " + candidate.depth + " ply</span></div>";
+    " · глубина " + candidate.depth + "</span></div>";
 }
 
 function renderEngineViews() {
+  const result = displayResult();
+  applyDisplayedSnapshot(result);
   const engineText = rootElement.querySelector(".engine-state-text");
   if (engineText) engineText.textContent = state.engineStatus;
   rootElement.querySelector(".engine-state")?.classList.toggle("error-state", /ошиб|недост/i.test(state.engineStatus));
@@ -449,20 +519,27 @@ function renderEngineViews() {
   let game;
   try { game = new Chess(analysisFen()); } catch { game = currentGame(); }
   const evaluation = rootElement.querySelector("#eval-value");
-  if (evaluation) evaluation.textContent = formatEvaluation(state.best, game.turn());
+  if (evaluation) evaluation.textContent = result ? formatEvaluation(result.best, game.turn()) : "—";
   const fill = rootElement.querySelector(".eval-white-fill");
   if (fill) {
-    fill.style.height = (state.finalResult ? scoreToHeight(state.best) : 0) + "%";
+    fill.style.height = (result ? scoreToHeight(result.best) : 50) + "%";
     fill.classList.toggle("eval-from-top", state.flipped);
     fill.classList.toggle("eval-from-bottom", !state.flipped);
   }
+  const evalBar = rootElement.querySelector(".evaluation-bar");
+  if (evalBar) {
+    evalBar.classList.toggle("eval-pending", !result);
+    evalBar.setAttribute("aria-label", result ? "Оценка Stockfish" : "Идёт анализ Stockfish");
+  }
+  const evalState = rootElement.querySelector("#eval-state");
+  if (evalState) evalState.textContent = result ? (state.finalResult ? "Итоговая оценка" : "Предварительно") : "Идёт анализ";
 
   const board = rootElement.querySelector(".editor-screen .board-grid") || rootElement.querySelector(".board-grid");
   if (board) {
     let overlay = board.querySelector(".arrow-overlay");
-    const hasVisibleArrow = (state.arrowVisibility.best && state.best?.uci) ||
-      (state.arrowVisibility.second && state.second?.uci) ||
-      (state.arrowVisibility.creative && state.creative?.uci);
+    const hasVisibleArrow = result && ((state.arrowVisibility.best && result.best?.uci) ||
+      (state.arrowVisibility.second && result.second?.uci) ||
+      (state.arrowVisibility.creative && result.creative?.uci));
     const editing = state.modal === "editor" && state.editor;
     const showArrows = hasVisibleArrow && (!editing || state.editor.preview);
     if (!overlay && showArrows) {
@@ -473,15 +550,26 @@ function renderEngineViews() {
   }
 
   const bestMove = rootElement.querySelector("#best-move");
-  if (bestMove) bestMove.textContent = state.best?.uci ? moveSan(analysisFen(), state.best.uci) : "—";
+  if (bestMove) bestMove.textContent = result?.best?.uci ? moveSan(analysisFen(), result.best.uci) : "—";
   const bestEval = rootElement.querySelector("#best-eval");
-  if (bestEval) bestEval.textContent = formatEvaluation(state.best, game.turn()) + " · Stockfish";
+  if (bestEval) bestEval.textContent = (result ? formatEvaluation(result.best, game.turn()) : "—") + " · Stockfish";
   const secondSlot = rootElement.querySelector("#second-slot");
   if (secondSlot) secondSlot.innerHTML = secondRecommendationMarkup();
   const creativeSlot = rootElement.querySelector("#creative-slot");
   if (creativeSlot) creativeSlot.innerHTML = creativeRecommendationMarkup();
   const depth = rootElement.querySelector("#analysis-depth");
-  if (depth) depth.textContent = (state.finalResult?.objectiveDepth || state.analysisController?.objectiveCurrentDepth || "—") + " ply";
+  if (depth) depth.textContent = result
+    ? "Снимок " + result.objectiveDepth + "/" + state.engineDepth
+    : "Поиск " + state.currentSearchDepth + "/" + state.engineDepth;
+  const searchStatus = rootElement.querySelector("#analysis-status");
+  if (searchStatus) {
+    searchStatus.textContent = state.backgroundPaused
+      ? "Анализ приостановлен в фоне · сохранённый снимок " + (result?.objectiveDepth || 0) + "/" + state.engineDepth
+      : state.finalResult
+      ? state.finalResult.partial ? "Частичный результат · " + state.finalResult.objectiveDepth + "/" + state.engineDepth : "Анализ завершён · " + state.finalResult.objectiveDepth + "/" + state.engineDepth
+      : result ? "Предварительно · " + result.objectiveDepth + "/" + state.engineDepth + " · поиск " + state.currentSearchDepth + "/" + state.engineDepth
+        : state.analysisPaused ? "Анализ приостановлен" : "Идёт поиск · " + state.currentSearchDepth + "/" + state.engineDepth;
+  }
   const candidateLines = rootElement.querySelector("#candidate-lines");
   if (candidateLines) candidateLines.innerHTML = renderCandidates();
   const analysisButton = rootElement.querySelector("[data-action='toggle-analysis']");
@@ -633,11 +721,13 @@ function render() {
   }
   state.renderDeferred = false;
   if (state.modal === "editor" && syncEditorDom()) return;
+  const result = displayResult();
+  applyDisplayedSnapshot(result);
   const game = currentGame();
   const turn = game.turn() === "w" ? "Ход белых" : "Ход чёрных";
-  const height = state.finalResult ? scoreToHeight(state.best) : 0;
+  const height = result ? scoreToHeight(result.best) : 50;
   const sideToMove = game.turn();
-  const evalText = formatEvaluation(state.best, currentGame().turn());
+  const evalText = result ? formatEvaluation(result.best, currentGame().turn()) : "—";
   const path = currentPath();
   const branches = state.current.children;
   const errorState = state.engineStatus.toLowerCase().includes("ошиб") || state.engineStatus.toLowerCase().includes("недост");
@@ -656,8 +746,9 @@ function render() {
     '<div class="session-chip"><span class="session-icon">◈</span><span>Позиция этого сеанса</span></div></section>',
     '<section class="workspace"><div class="board-column"><div class="board-toolbar"><div class="turn-indicator"><span class="turn-dot ' + (sideToMove === "w" ? "white-turn" : "black-turn") + '"></span><span>' + turn + '</span></div>',
     '<div class="engine-state ' + (errorState ? "error-state" : "") + '"><span class="pulse-dot"></span><span class="engine-state-text">' + escapeHtml(state.engineStatus) + "</span></div></div>",
-    '<div class="board-and-eval"><div class="board-frame">' + boardMarkup(game) + '</div><div class="evaluation-column' + (state.flipped ? " board-flipped" : "") + '"><span class="eval-value" id="eval-value">' + escapeHtml(evalText) + '</span>',
-    '<div class="evaluation-bar" aria-label="Оценка Stockfish"><div class="eval-white-fill eval-from-' + evaluationBarAnchor(state.flipped) + '" style="height:' + height + '%"></div><div class="eval-center"></div></div>',
+    '<div class="analysis-status" id="analysis-status">' + (state.finalResult ? state.finalResult.partial ? "Частичный результат · " + state.finalResult.objectiveDepth + "/" + state.engineDepth : "Анализ завершён · " + state.finalResult.objectiveDepth + "/" + state.engineDepth : result ? "Предварительно · " + result.objectiveDepth + "/" + state.engineDepth + " · поиск " + state.currentSearchDepth + "/" + state.engineDepth : "Идёт поиск · " + state.currentSearchDepth + "/" + state.engineDepth) + "</div>",
+    '<div class="board-and-eval"><div class="board-frame">' + boardMarkup(game) + '</div><div class="evaluation-column' + (state.flipped ? " board-flipped" : "") + '"><span class="eval-value" id="eval-value">' + escapeHtml(evalText) + '</span><span class="eval-state" id="eval-state">' + (result ? state.finalResult ? "Итог" : "Предварительно" : "Идёт анализ") + '</span>',
+    '<div class="evaluation-bar' + (result ? "" : " eval-pending") + '" aria-label="' + (result ? "Оценка Stockfish" : "Идёт анализ Stockfish") + '"><div class="eval-white-fill eval-from-' + evaluationBarAnchor(state.flipped) + '" style="height:' + height + '%"></div><div class="eval-center"></div></div>',
     '<span class="eval-side-label eval-white-label">БЕЛЫЕ</span><span class="eval-side-label eval-black-label">ЧЁРНЫЕ</span></div></div>',
     '<div class="board-controls"><button data-action="first" title="Начало" aria-label="Начало">|◀</button><button data-action="back" title="Назад" aria-label="Назад">←</button>',
     '<span class="ply-counter">' + path.length + " / " + Math.max(path.length, countNodes(state.root) - 1) + '</span>',
@@ -675,7 +766,7 @@ function render() {
     '<div id="second-slot">' + secondRecommendationMarkup() + "</div>",
     '<div id="creative-slot">' + creativeRecommendationMarkup() + "</div>",
     '<div class="recommendation-footer"><span>Сторона хода</span><strong>' + turn + "</strong></div></section>",
-    '<section class="candidates-card"><div class="panel-heading"><div><p class="eyebrow">ВАРИАНТЫ</p><h2>Линии анализа</h2></div><span class="depth-tag" id="analysis-depth">' + (state.finalResult?.objectiveDepth || state.analysisController?.objectiveCurrentDepth || "—") + " ply</span></div>",
+    '<section class="candidates-card"><div class="panel-heading"><div><p class="eyebrow">ВАРИАНТЫ</p><h2>Линии анализа</h2></div><span class="depth-tag" id="analysis-depth">' + (result ? "Снимок " + result.objectiveDepth + "/" + state.engineDepth : "Поиск " + state.currentSearchDepth + "/" + state.engineDepth) + "</span></div>",
     '<div id="candidate-lines">' + renderCandidates() + "</div>",
     '<div class="candidate-note">Творческие варианты проходят проверку оценки. Движок работает на устройстве.</div></section>',
     '<div class="privacy-note"><span class="privacy-icon">◉</span><span>Позиция и расчёт остаются на этом устройстве.</span></div></aside>',
@@ -746,6 +837,7 @@ function analyzeCurrent() {
   const analysisId = ++state.analysisId;
   engine.stop();
   state.analysisPaused = false;
+  state.backgroundPaused = false;
   let fen;
   let positionId;
   let game;
@@ -758,8 +850,10 @@ function analyzeCurrent() {
     state.resultPositionId = null;
     state.analysisController = null;
     state.finalResult = null;
+    state.latestCompleteSnapshot = null;
     state.candidates = [];
     state.analysisProgressDepth = 0;
+    state.currentSearchDepth = 0;
     state.best = null;
     state.second = null;
     state.creative = null;
@@ -768,21 +862,28 @@ function analyzeCurrent() {
     showToast(error.message || "Позиция не поддерживается движком.");
     return;
   }
+  const config = currentAnalysisConfig();
+  const configKey = JSON.stringify(config);
+  if (state.latestCompleteSnapshot && state.latestCompleteSnapshot.configKey !== configKey) {
+    state.latestCompleteSnapshot = null;
+    state.finalResult = null;
+    applyDisplayedSnapshot(null);
+  }
   state.finalResult = null;
-  state.best = null;
-  state.second = null;
-  state.creative = null;
-  state.objectiveBest = null;
-  state.objectiveSecond = null;
-  state.analysisProgressDepth = 0;
+  applyDisplayedSnapshot(state.latestCompleteSnapshot?.positionId === positionId ? state.latestCompleteSnapshot : null);
+  state.objectiveBest = state.best;
+  state.objectiveSecond = state.second;
+  state.analysisProgressDepth = state.latestCompleteSnapshot?.objectiveDepth || 0;
   state.liveObjectiveDepth = 0;
+  state.currentSearchDepth = 0;
   state.analysisController = new AnalysisController({
     analysisId,
     fen,
-    config: currentAnalysisConfig(),
+    config,
     targetDepth: state.engineDepth
   });
   state.analysisController.setStatus("loading");
+  resumeSnapshotIntoController(state.analysisController, positionId);
   const isCurrentAnalysis = () => {
     if (state.analysisId !== analysisId) return false;
     try { return canonicalPositionId(currentFen()) === positionId; } catch { return false; }
@@ -792,6 +893,9 @@ function analyzeCurrent() {
   const outcome = getPositionOutcome(game, historyNodes.map((node) => node.fen));
   if (outcome && outcome.type !== "claimable-draw") {
     engine.stop();
+    state.latestCompleteSnapshot = null;
+    state.finalResult = null;
+    state.resultPositionId = positionId;
     state.candidates = [];
     state.best = null;
     state.second = null;
@@ -804,7 +908,9 @@ function analyzeCurrent() {
 
   const isCheck = game.isCheck();
   const claimNotice = outcome ? outcomeStatus(outcome) + " · " : "";
-  state.engineStatus = claimNotice + (isCheck ? "Шах · " : "") + "Финальный анализ · цель 40 ply · " + engineName();
+  state.engineStatus = claimNotice + (isCheck ? "Шах · " : "") +
+    (state.latestCompleteSnapshot ? "Предварительно · последний снимок " + state.latestCompleteSnapshot.objectiveDepth + "/" + state.engineDepth + " · поиск 0/" + state.engineDepth
+      : "Идёт поиск · глубина 0/" + state.engineDepth) + " · " + engineName();
   const fail = (message) => {
     if (!isCurrentAnalysis()) return;
     state.analysisController?.fail(message || "Stockfish не смог проанализировать позицию.");
@@ -815,7 +921,7 @@ function analyzeCurrent() {
   const runDeepCandidatePass = () => {
     if (!isCurrentAnalysis()) return;
     const expectedPvs = Math.min(candidateCountForProfile(), game.moves().length || 1);
-    state.engineStatus = claimNotice + "Финальный анализ · цель 40 ply · " + engineName();
+    state.engineStatus = claimNotice + "Идёт поиск · глубина " + state.currentSearchDepth + "/" + state.engineDepth + " · " + engineName();
     renderEngineViews();
     engine.requestAnalysis({
       fen,
@@ -823,21 +929,16 @@ function analyzeCurrent() {
       depth: state.engineDepth,
       onUpdate: (lines) => {
         if (!isCurrentAnalysis()) return;
-        // Keep complete intermediate snapshots only for manual stop; do not
-        // expose changing arrows or evaluation before the 40-ply result.
-        acceptCandidateSnapshot(lines, fen, expectedPvs);
-        const previousDepth = state.analysisProgressDepth;
+        const accepted = acceptCandidateSnapshot(lines, fen, expectedPvs);
+        const previousDepth = state.currentSearchDepth;
         const reportedDepth = Math.max(0, ...lines.map((line) => Number(line.depth) || 0));
         state.analysisController?.reportObjectiveProgress(reportedDepth);
-        state.analysisProgressDepth = Math.max(state.analysisProgressDepth, state.analysisController?.objectiveCurrentDepth || 0);
-        state.best = null;
-        state.second = null;
-        state.creative = null;
-        state.objectiveBest = null;
-        state.objectiveSecond = null;
-        state.candidates = [];
-        if (state.analysisProgressDepth > previousDepth) {
-          state.engineStatus = claimNotice + "Анализ Full · " + state.analysisProgressDepth + "/" + state.engineDepth + " ply · " + engineName();
+        state.currentSearchDepth = Math.max(state.currentSearchDepth, reportedDepth);
+        if (accepted || state.currentSearchDepth > previousDepth) {
+          const snapshotDepth = state.latestCompleteSnapshot?.objectiveDepth;
+          state.engineStatus = snapshotDepth
+            ? claimNotice + "Предварительно · полный снимок " + snapshotDepth + "/" + state.engineDepth + " · поиск " + state.currentSearchDepth + "/" + state.engineDepth + " · " + engineName()
+            : claimNotice + "Идёт поиск · глубина " + state.currentSearchDepth + "/" + state.engineDepth + " · " + engineName();
           renderEngineViews();
         }
       },
@@ -846,11 +947,7 @@ function analyzeCurrent() {
         if (!acceptCandidateSnapshot(lines, fen, expectedPvs) || !publishFinalResult()) {
           const reached = state.analysisController?.objectiveDepth || 0;
           state.analysisController?.fail("Полный MultiPV на целевой глубине 40 ply не подтверждён (получено " + reached + ").");
-          state.best = null;
-          state.second = null;
-          state.creative = null;
-          state.candidates = [];
-          state.engineStatus = claimNotice + "Итоговый снимок Stockfish не подтверждён";
+          state.engineStatus = claimNotice + "Итоговый снимок не подтверждён · показан последний полный снимок";
           renderEngineViews();
           return;
         }
@@ -951,31 +1048,39 @@ function scheduleEditorPreview(delay = 280) {
     renderEngineViews();
     return;
   }
-  if (state.finalResult?.positionId === positionId) {
+  const config = { profile: state.engineProfile, depth: state.engineDepth, maxLoss: state.maxLoss, engine: engine.profile };
+  const configKey = JSON.stringify(config);
+  if (state.finalResult?.positionId === positionId && state.finalResult.configKey === configKey) {
     editor.error = "";
     editor.status = "Предпросмотр · используется завершённый анализ этой позиции.";
     renderEngineViews();
     return;
   }
   const analysisId = ++state.analysisId;
+  if (state.latestCompleteSnapshot && state.latestCompleteSnapshot.configKey !== configKey) {
+    state.latestCompleteSnapshot = null;
+    applyDisplayedSnapshot(null);
+  }
   state.analysisController = new AnalysisController({
     analysisId,
     fen,
-    config: { profile: state.engineProfile, depth: state.engineDepth, maxLoss: state.maxLoss, engine: engine.profile },
+    config,
     targetDepth: state.engineDepth
   });
   state.analysisController.setStatus("loading");
+  resumeSnapshotIntoController(state.analysisController, positionId);
   state.finalResult = null;
-  state.best = null;
-  state.second = null;
-  state.creative = null;
-  state.objectiveBest = null;
-  state.objectiveSecond = null;
-  state.candidates = [];
-  state.analysisProgressDepth = 0;
+  applyDisplayedSnapshot(state.latestCompleteSnapshot?.positionId === positionId ? state.latestCompleteSnapshot : null);
   state.liveObjectiveDepth = 0;
+  state.currentSearchDepth = 0;
   const outcome = getPositionOutcome(new Chess(fen));
   if (outcome && outcome.type !== "claimable-draw") {
+    state.latestCompleteSnapshot = null;
+    state.finalResult = null;
+    state.candidates = [];
+    state.best = null;
+    state.second = null;
+    state.creative = null;
     editor.error = "";
     editor.status = outcomeStatus(outcome) + " · анализ не требуется.";
     renderEngineViews();
@@ -1006,21 +1111,15 @@ function scheduleEditorPreview(delay = 280) {
       depth: state.engineDepth,
       onUpdate: (lines) => {
         if (!isCurrent()) return;
-        // Capture stable complete snapshots for manual stop without painting
-        // provisional hints or animating the evaluation bar.
-        acceptCandidateSnapshot(lines, fen, candidatePvs);
-        const previousDepth = state.analysisProgressDepth;
+        const accepted = acceptCandidateSnapshot(lines, fen, candidatePvs);
+        const previousDepth = state.currentSearchDepth;
         const reportedDepth = Math.max(0, ...lines.map((line) => Number(line.depth) || 0));
         state.analysisController?.reportObjectiveProgress(reportedDepth);
-        state.analysisProgressDepth = Math.max(state.analysisProgressDepth, state.analysisController?.objectiveCurrentDepth || 0);
-        state.best = null;
-        state.second = null;
-        state.creative = null;
-        state.objectiveBest = null;
-        state.objectiveSecond = null;
-        state.candidates = [];
-        if (state.analysisProgressDepth > previousDepth) {
-          activeEditor.status = "Предпросмотр Full · " + state.analysisProgressDepth + "/" + state.engineDepth + " ply";
+        state.currentSearchDepth = Math.max(state.currentSearchDepth, reportedDepth);
+        if (accepted || state.currentSearchDepth > previousDepth) {
+          activeEditor.status = state.latestCompleteSnapshot
+            ? "Предварительно · полный снимок " + state.latestCompleteSnapshot.objectiveDepth + "/" + state.engineDepth + " · поиск " + state.currentSearchDepth + "/" + state.engineDepth
+            : "Идёт поиск · глубина " + state.currentSearchDepth + "/" + state.engineDepth;
           state.engineStatus = activeEditor.status;
           renderEngineViews();
         }
@@ -1029,11 +1128,7 @@ function scheduleEditorPreview(delay = 280) {
         if (!isCurrent()) return;
         if (!acceptCandidateSnapshot(lines, fen, candidatePvs) || !publishFinalResult()) {
           state.analysisController?.fail("Полный MultiPV на целевой глубине 40 ply не подтверждён.");
-          state.best = null;
-          state.second = null;
-          state.creative = null;
-          state.candidates = [];
-          activeEditor.status = "Итоговый снимок Stockfish не подтверждён";
+          activeEditor.status = "Итоговый снимок не подтверждён · показан последний полный снимок";
           renderEngineViews();
           return;
         }
@@ -1530,11 +1625,24 @@ function installKeyboardNavigation() {
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     clearTimeout(editorPreviewTimer);
-    engine.stop();
-    state.analysisId += 1;
+    if (!state.finalResult && state.analysisController) {
+      engine.stop();
+      state.analysisId += 1;
+      state.backgroundPaused = true;
+      state.engineStatus = state.latestCompleteSnapshot
+        ? "Пауза в фоне · сохранён полный снимок " + state.latestCompleteSnapshot.objectiveDepth + "/" + state.engineDepth
+        : "Пауза в фоне · полного снимка пока нет";
+      renderEngineViews();
+    }
     return;
   }
   if (state.analysisPaused) return;
+  if (state.backgroundPaused) {
+    state.backgroundPaused = false;
+    if (state.modal === "editor") scheduleEditorPreview(0);
+    else analyzeCurrent();
+    return;
+  }
   if (state.finalResult?.positionId === (() => { try { return canonicalPositionId(currentFen()); } catch { return null; } })()) {
     renderEngineViews();
     return;

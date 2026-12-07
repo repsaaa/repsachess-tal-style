@@ -1,0 +1,237 @@
+import assert from "node:assert/strict";
+import { chromium } from "playwright";
+import { preview } from "vite";
+import { mkdir } from "node:fs/promises";
+import { resolve } from "node:path";
+
+const pages = process.argv.includes("--pages");
+const basePath = pages ? "/repsachess-tal-style/" : "/";
+const port = pages ? 4182 : 4181;
+const server = await preview({
+  configFile: "vite.config.js",
+  base: basePath,
+  preview: { host: "127.0.0.1", port, strictPort: true }
+});
+const address = server.httpServer.address();
+const baseUrl = "http://127.0.0.1:" + address.port + basePath;
+const executablePath = process.env.REPSACHESS_CHROME || "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
+const browser = await chromium.launch({ headless: true, executablePath });
+const screenshotDir = resolve("review", "screenshots");
+await mkdir(screenshotDir, { recursive: true });
+
+const initFakeWorker = () => {
+  const starts = ["e2e4", "d2d4", "g1f3", "c2c4", "b1c3", "g2g3", "e2e3", "d2d3", "b2b3", "g2g4"];
+  const instances = [];
+  class FakeWorker {
+    constructor(url) {
+      this.url = String(url);
+      this.onmessage = null;
+      this.onerror = null;
+      this.fen = "";
+      this.go = [];
+      this.terminated = false;
+      instances.push(this);
+      queueMicrotask(() => this.emit("option name Hash type spin default 16 min 1 max 33554432"));
+      queueMicrotask(() => this.emit("option name Threads type spin default 1 min 1 max 1024"));
+      queueMicrotask(() => this.emit("option name MultiPV type spin default 1 min 1 max 500"));
+      queueMicrotask(() => this.emit("option name UCI_ShowWDL type check default false"));
+      queueMicrotask(() => this.emit("uciok"));
+    }
+    emit(data) { this.onmessage?.({ data }); }
+    postMessage(message) {
+      if (typeof message !== "string") return;
+      if (message === "isready") { queueMicrotask(() => this.emit("readyok")); return; }
+      if (message.startsWith("position fen ")) { this.fen = message.slice("position fen ".length); return; }
+      if (message.startsWith("go depth ")) { this.go.push(message); return; }
+      if (message === "stop") { queueMicrotask(() => this.emit("bestmove (none)")); return; }
+    }
+    terminate() { this.terminated = true; }
+    emitSnapshot(depth, count = 10) {
+      const worker = this;
+      const pvLines = starts.slice(0, count).map((move) => move + " d7d5");
+      pvLines.forEach((pv, index) => {
+        const score = index === 0 ? 28 : index === 1 ? 25 : 20 - index;
+        worker.emit("info depth " + depth + " seldepth " + (depth + 4) + " multipv " + (index + 1) +
+          " score cp " + score + " wdl 390 390 220 pv " + pv);
+      });
+    }
+    finish(bestmove = "e2e4") { this.emit("bestmove " + bestmove + " ponder d7d5"); }
+  }
+  Object.defineProperty(window, "__fakeStockfish", {
+    configurable: false,
+    value: { Worker: FakeWorker, workers: instances }
+  });
+  window.Worker = FakeWorker;
+};
+
+async function newPage(viewport, { touch = false } = {}) {
+  const context = await browser.newContext({ viewport, deviceScaleFactor: 1, hasTouch: touch, isMobile: touch });
+  const page = await context.newPage();
+  await page.addInitScript(initFakeWorker);
+  await page.goto(baseUrl, { waitUntil: "networkidle" });
+  await page.getByText("Идёт поиск", { exact: false }).first().waitFor({ timeout: 10000 });
+  await page.waitForFunction(() => window.__fakeStockfish?.workers.some((worker) => worker.go.length), null, { timeout: 10000 });
+  return { context, page };
+}
+
+async function completeSnapshot(page, depth) {
+  await page.evaluate((value) => window.__fakeStockfish.workers.at(-1).emitSnapshot(value, 10), depth);
+  await page.waitForFunction((value) => document.querySelector("#analysis-depth")?.textContent.includes("Снимок " + value), depth);
+}
+
+try {
+  // Verify that all local symbol references render in the actual browser.
+  {
+    const { context, page } = await newPage({ width: 390, height: 844 });
+    await page.waitForFunction(() => document.querySelectorAll(".board-grid > .square .piece-svg use").length === 32);
+    const svg = await page.evaluate(async () => {
+      const url = document.querySelector(".piece-svg use").getAttribute("href").split("#")[0];
+      const response = await fetch(url);
+      const xml = new DOMParser().parseFromString(await response.text(), "image/svg+xml");
+      const ids = [...xml.querySelectorAll("symbol")].map((item) => item.id);
+      const bounds = [...document.querySelectorAll(".piece-svg use")].map((item) => {
+        const box = item.getBBox();
+        return [box.width, box.height];
+      });
+      return { status: response.status, ids, bounds };
+    });
+    assert.equal(svg.status, 200);
+    assert.equal(new Set(svg.ids).size, 12, "sprite defines all 12 unique pieces");
+    assert.ok(svg.bounds.every(([width, height]) => width > 0 && height > 0), "external SVG <use> paints non-empty geometry");
+    const geometry = await page.evaluate(() => {
+      const board = document.querySelector(".board-frame").getBoundingClientRect();
+      const grid = document.querySelector(".board-grid").getBoundingClientRect();
+      return { board: [board.width, board.height], grid: [grid.width, grid.height], document: [document.documentElement.scrollWidth, document.documentElement.scrollHeight] };
+    });
+    assert.ok(Math.abs(geometry.grid[0] - geometry.grid[1]) <= 1, "mobile board stays square");
+    assert.ok(geometry.document[0] <= 390, "mobile has no horizontal overflow");
+    await page.screenshot({ path: resolve(screenshotDir, "analysis-mobile-390x844.png"), fullPage: true });
+
+    await completeSnapshot(page, 8);
+    const baseline = await page.evaluate(() => ({
+      depth: document.querySelector("#analysis-depth").textContent,
+      best: document.querySelector("#best-move").textContent,
+      score: document.querySelector("#eval-value").textContent,
+      bar: document.querySelector(".eval-white-fill").style.height,
+      arrows: [...document.querySelectorAll(".move-arrow")].map((line) => [line.getAttribute("class"), line.getAttribute("x1"), line.getAttribute("y1")]),
+      candidates: document.querySelector("#candidate-lines").innerText.split("\n").slice(1).join("\n")
+    }));
+    assert.match(baseline.depth, /Снимок 8\/40/);
+    assert.equal(baseline.best, "e4");
+    assert.ok(baseline.arrows.some(([name]) => name.includes("arrow-best")));
+    await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emitSnapshot(9, 1));
+    await page.waitForTimeout(100);
+    const afterPartial = await page.evaluate(() => ({
+      best: document.querySelector("#best-move").textContent,
+      score: document.querySelector("#eval-value").textContent,
+      bar: document.querySelector(".eval-white-fill").style.height,
+      arrows: [...document.querySelectorAll(".move-arrow")].map((line) => [line.getAttribute("class"), line.getAttribute("x1"), line.getAttribute("y1")]),
+      candidates: document.querySelector("#candidate-lines").innerText.split("\n").slice(1).join("\n")
+    }));
+    assert.deepEqual(afterPartial, { best: baseline.best, score: baseline.score, bar: baseline.bar, arrows: baseline.arrows, candidates: baseline.candidates }, "partial MultiPV keeps the last coherent snapshot");
+
+    const beforeFlip = await page.locator(".move-arrow.arrow-best").first().evaluate((el) => [el.getAttribute("x1"), el.getAttribute("y1"), el.getAttribute("x2"), el.getAttribute("y2")]);
+    await page.getByRole("button", { name: "Перевернуть доску" }).click();
+    const afterFlip = await page.locator(".move-arrow.arrow-best").first().evaluate((el) => [el.getAttribute("x1"), el.getAttribute("y1"), el.getAttribute("x2"), el.getAttribute("y2")]);
+    assert.notDeepEqual(afterFlip, beforeFlip, "flipping maps arrow endpoints to the reversed board");
+
+    await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emitSnapshot(40, 10));
+    await page.evaluate(() => window.__fakeStockfish.workers.at(-1).finish("e2e4"));
+    await page.getByText(/Анализ завершён · 40\/40/).waitFor();
+    assert.match(await page.locator("#analysis-depth").innerText(), /Снимок 40\/40/);
+    await page.screenshot({ path: resolve(screenshotDir, "analysis-mobile-390x844-final.png"), fullPage: true });
+    await context.close();
+  }
+
+  // Mouse interaction and desktop layout, including the independent editor.
+  {
+    const { context, page } = await newPage({ width: 1365, height: 768 });
+    const geometry = await page.evaluate(() => {
+      const grid = document.querySelector(".board-grid").getBoundingClientRect();
+      return { size: [grid.width, grid.height], viewport: [innerWidth, innerHeight], document: [document.documentElement.scrollWidth, document.documentElement.scrollHeight] };
+    });
+    assert.ok(Math.abs(geometry.size[0] - geometry.size[1]) <= 1, "desktop board stays square");
+    assert.ok(geometry.size[0] <= 600, "desktop board fits within its column");
+    await page.screenshot({ path: resolve(screenshotDir, "analysis-desktop-1365x768.png"), fullPage: true });
+    await page.getByRole("button", { name: "Создать позицию" }).click();
+    await page.getByRole("dialog").waitFor();
+    const before = await page.locator(".editor-board").locator(".square").count();
+    assert.equal(before, 64);
+    await page.screenshot({ path: resolve(screenshotDir, "editor-desktop-1365x768.png"), fullPage: true });
+    await page.getByRole("button", { name: "Переместить" }).click();
+    await page.locator('.editor-board [data-square="e2"]').click();
+    await page.locator('.editor-board [data-square="e4"]').click();
+    assert.equal(await page.locator('.editor-board [data-square="e4"] .piece-svg use').count(), 1, "editor supports two-click move");
+    await context.close();
+  }
+
+  // Manual stop keeps the last full snapshot and marks it partial.
+  {
+    const { context, page } = await newPage({ width: 1280, height: 800 });
+    await completeSnapshot(page, 12);
+    await page.getByRole("button", { name: "Остановить анализ" }).click();
+    await page.getByRole("button", { name: "Продолжить" }).waitFor();
+    assert.match(await page.locator("#analysis-status").innerText(), /Частичный результат/);
+    assert.equal(await page.locator("#best-move").innerText(), "e4");
+    await context.close();
+  }
+
+  // Hide/show restarts the live search but retains the same coherent position snapshot.
+  {
+    const { context, page } = await newPage({ width: 1280, height: 800 });
+    await completeSnapshot(page, 10);
+    await page.evaluate(() => {
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    assert.match(await page.locator(".engine-state-text").innerText(), /Пауза в фоне/);
+    assert.equal(await page.locator("#best-move").innerText(), "e4");
+    await page.evaluate(() => {
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => false });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await page.waitForFunction(() => window.__fakeStockfish.workers.at(-1).go.length >= 2);
+    assert.equal(await page.locator("#best-move").innerText(), "e4");
+    assert.match(await page.locator("#analysis-depth").innerText(), /Снимок 10\/40/);
+    await context.close();
+  }
+
+  // Touch input exercises the same board path as mouse input.
+  {
+    const { context, page } = await newPage({ width: 390, height: 844 }, { touch: true });
+    await page.locator('.board-grid [data-square="e2"]').tap();
+    await page.locator('.board-grid [data-square="e4"]').tap();
+    await page.waitForFunction(() => document.querySelector('.board-grid [data-square="e4"] .piece-svg use'));
+    await page.screenshot({ path: resolve(screenshotDir, "analysis-mobile-touch-390x844.png"), fullPage: true });
+    await context.close();
+  }
+
+  // Responsive smoke across the small-phone, tablet, laptop and large-monitor sizes.
+  for (const viewport of [
+    { width: 320, height: 700 }, { width: 360, height: 800 },
+    { width: 430, height: 932 }, { width: 768, height: 1024 },
+    { width: 844, height: 390 }, { width: 1920, height: 1080 }
+  ]) {
+    const { context, page } = await newPage(viewport);
+    const dimensions = await page.evaluate(() => {
+      const board = document.querySelector(".board-grid").getBoundingClientRect();
+      return { board: [board.width, board.height], scrollWidth: document.documentElement.scrollWidth, viewportWidth: innerWidth };
+    });
+    assert.ok(Math.abs(dimensions.board[0] - dimensions.board[1]) <= 1,
+      "square board at " + viewport.width + "x" + viewport.height);
+    assert.ok(dimensions.scrollWidth <= dimensions.viewportWidth,
+      "no horizontal overflow at " + viewport.width + "x" + viewport.height);
+    if (viewport.width === 844) {
+      const controls = await page.locator(".board-controls").evaluate((el) => el.getBoundingClientRect().bottom);
+      assert.ok(controls <= viewport.height, "landscape navigation bottom " + controls.toFixed(1) + "px fits 844x390 viewport");
+      await page.screenshot({ path: resolve(screenshotDir, "analysis-mobile-landscape-844x390.png"), fullPage: true });
+    }
+    if (viewport.width === 1920) await page.screenshot({ path: resolve(screenshotDir, "analysis-desktop-1920x1080.png"), fullPage: true });
+    await context.close();
+  }
+
+  console.log("Browser E2E passed in " + (pages ? "GitHub Pages base-path" : "root") + " mode: SVG geometry, snapshot stability, final depth, manual stop, visibility resume, flip, editor, mouse/touch and 8 responsive viewports.");
+} finally {
+  await browser.close();
+  await server.close();
+}
