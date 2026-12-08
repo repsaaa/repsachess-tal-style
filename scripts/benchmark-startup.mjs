@@ -52,6 +52,10 @@ try {
   if (electronMode) {
     electronApp = await _electron.launch({ args: ["."] });
     page = await electronApp.firstWindow();
+    await page.addInitScript(workerProbe);
+    if (cloudHitMode) await installCloudHitRoute(page);
+    else await page.evaluate(() => localStorage.setItem("repsachess.cloudEval.enabled", "false"));
+    await page.reload({ waitUntil: "domcontentloaded" });
   } else {
     const basePath = pagesMode ? "/repsachess-tal-style/" : "/";
     server = await preview({
@@ -71,6 +75,9 @@ try {
       executablePath: process.env.REPSACHESS_CHROME || "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
     });
     context = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: "block" });
+    if (!cloudHitMode) {
+      await context.addInitScript(() => localStorage.setItem("repsachess.cloudEval.enabled", "false"));
+    }
     context.on("request", (request) => {
       if (request.url().endsWith("stockfish-19-single.wasm")) {
         const at = Date.now();
@@ -127,9 +134,16 @@ try {
         searchStartMs: Math.round(mark("search-start") ?? NaN),
         firstPv1Ms: Math.round(mark("first-valid-line") ?? NaN),
         firstPv123Ms: Math.round(mark("first-valid-pv-1-to-3") ?? NaN),
+        firstBlueArrowAtMs: Math.round(mark("first-visible-blue-arrow") ?? NaN),
+        firstGrayArrowAtMs: Math.round(mark("first-visible-gray-arrow") ?? NaN),
+        firstPurpleArrowAtMs: Math.round(mark("first-visible-purple-arrow") ?? NaN),
         firstSafeThreeRecommendationsMs: Math.round(mark("first-safe-three-recommendations") ?? NaN),
         firstVisibleSafeThreeArrowsMs: mark("first-visible-safe-three-arrows"),
         analysisCompleteMs: mark("analysis-complete"),
+        firstBlueArrowMs: mark("first-visible-blue-arrow") === null || mark("search-start") === null ? null : Math.round(mark("first-visible-blue-arrow") - mark("search-start")),
+        firstGrayArrowMs: mark("first-visible-gray-arrow") === null || mark("search-start") === null ? null : Math.round(mark("first-visible-gray-arrow") - mark("search-start")),
+        firstPurpleArrowMs: mark("first-visible-purple-arrow") === null || mark("search-start") === null ? null : Math.round(mark("first-visible-purple-arrow") - mark("search-start")),
+        finalResultMs: mark("analysis-complete") === null || mark("search-start") === null ? null : Math.round(mark("analysis-complete") - mark("search-start")),
         resultSource: document.querySelector("#best-eval")?.textContent || "",
         cacheStatus: document.querySelector(".cloud-preview-message")?.textContent || "",
         wasm,
@@ -144,7 +158,8 @@ try {
     });
     return {
       run: label,
-      firstResultWithin3s: report.analysisCompleteMs !== null && report.analysisCompleteMs <= 3000,
+      firstResultWithin3s: report.finalResultMs !== null && report.finalResultMs <= 3000,
+      firstVisibleArrowWithin3s: report.firstBlueArrowMs !== null && report.firstBlueArrowMs <= 3000,
       resultObserved,
       wasmRequests: wasmRequests.slice(requestStart),
       ...report
@@ -152,8 +167,6 @@ try {
   }
 
   const cold = await measureStartup("cold");
-  if (electronMode && cloudHitMode) await installCloudHitRoute(page);
-  if (electronMode) await page.addInitScript(workerProbe);
   await page.reload({ waitUntil: "domcontentloaded" });
   const repeat = await measureStartup("repeat");
   console.log(JSON.stringify({

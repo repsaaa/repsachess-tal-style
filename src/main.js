@@ -491,7 +491,7 @@ function cloudEvalMarkup() {
   else if (preview?.status === "hit") content = '<p class="cloud-preview-message">В кэше есть линии, проверяем полный набор и правило безопасности.</p>';
   return '<section class="cloud-preview" aria-label="Кэш Lichess"><div class="cloud-preview-heading">' +
     '<strong>Кэш Lichess</strong><span>Используется только полный безопасный набор</span></div>' + content +
-    '<small class="cloud-preview-note">Кэш может заменить локальный поиск только при трёх валидных легальных линиях и выполнении того же правила оценки/WDL. В противном случае используется Stockfish Full.</small></section>';
+    '<small class="cloud-preview-note">Кэш может заменить результат только до первой локальной линии Stockfish и при наличии трёх валидных легальных линий, прошедших то же правило оценки/WDL. Локальный поиск стартует параллельно.</small></section>';
 }
 
 function requestCloudPreview(fen, positionId, { retry = false } = {}) {
@@ -623,6 +623,9 @@ function renderEngineViews() {
       board?.querySelector(".move-arrow.arrow-creative")) {
     markStartupOnce("first-visible-safe-three-arrows");
   }
+  if (board?.querySelector(".move-arrow.arrow-best")) markStartupOnce("first-visible-blue-arrow");
+  if (board?.querySelector(".move-arrow.arrow-second")) markStartupOnce("first-visible-gray-arrow");
+  if (board?.querySelector(".move-arrow.arrow-creative")) markStartupOnce("first-visible-purple-arrow");
 }
 
 function editorRights() {
@@ -687,8 +690,8 @@ function settingsMarkup() {
     '<div class="setting-row"><div><strong>Stockfish 19 Full</strong><span>Один расчёт · глубина 5 ply · MultiPV до 10</span></div></div>' +
     '<p class="field-hint">Результаты публикуются один раз после полного согласованного снимка.</p>' +
     '<div class="tool-section cloud-setting"><label class="check-option"><input id="cloud-eval-enabled" type="checkbox"' +
-      (state.cloudEvalEnabled ? " checked" : "") + '><span>Сначала проверять кэш Lichess Cloud Eval</span></label>' +
-      '<p class="field-hint">Включено по умолчанию. Для каждой зафиксированной позиции отправляется только FEN и параметры запроса, без истории партии или личных данных. При полном наборе из трёх валидных легальных линий и безопасной третьей альтернативе кэш заменяет локальный поиск. При промахе, таймауте, 429 или недоступности сразу запускается Stockfish Full на глубине 5 ply. Браузерная PWA не может задавать User-Agent через fetch, поэтому Lichess может ограничивать прямые запросы; локальный анализ остаётся доступен. Черновики редактора не отправляются.</p></div>' +
+      (state.cloudEvalEnabled ? " checked" : "") + '><span>Проверять кэш Lichess параллельно с Stockfish</span></label>' +
+      '<p class="field-hint">Включено по умолчанию. Для каждой зафиксированной позиции параллельно с локальным поиском отправляется только FEN и параметры запроса, без истории партии или личных данных. Полный безопасный набор из трёх валидных линий может заменить локальный результат, только если пришёл до публикации первой линии Stockfish; после первой локальной публикации поздний ответ не меняет рекомендации. При промахе, таймауте, 429 или недоступности локальный Stockfish Full продолжает расчёт на глубине 5 ply. Браузерная PWA не может задавать User-Agent через fetch, поэтому Lichess может ограничивать прямые запросы; локальный анализ остаётся доступен. Черновики редактора не отправляются.</p></div>' +
     '<div class="setting-row"><div><strong>Допустимая потеря</strong><span>Максимальная разница от лучшего хода</span></div>' +
     '<output id="loss-value">' + (state.maxLoss / 100).toFixed(2) + "</output></div>" +
     '<input id="loss-control" type="range" min="0" max="50" step="5" value="' + state.maxLoss + '">' +
@@ -944,10 +947,13 @@ function analyzeCurrent() {
     return;
   }
 
-  state.engineStatus = state.cloudEvalEnabled ? "Проверяем кэш позиции" : "Ожидаем расчёт Stockfish";
+  state.engineStatus = state.cloudEvalEnabled
+    ? "Stockfish считает · проверяем кэш параллельно" : "Ожидаем расчёт Stockfish";
   renderEngineViews();
+  let localLinePublished = false;
+  let cloudWon = false;
   const fail = (message) => {
-    if (!isCurrentAnalysis()) return;
+    if (!isCurrentAnalysis() || cloudWon) return;
     state.analysisController?.fail(message || "Stockfish не смог проанализировать позицию.");
     state.engineStatus = "Ошибка движка";
     renderEngineViews();
@@ -957,24 +963,30 @@ function analyzeCurrent() {
     if (!isCurrentAnalysis()) return;
     const expectedPvs = Math.min(10, game.moves().length || 1);
     markStartupOnce("search-start");
-    state.engineStatus = "Stockfish выполняет одноразовый расчёт";
+    state.engineStatus = state.cloudEvalEnabled
+      ? "Stockfish считает · проверяем кэш параллельно" : "Stockfish выполняет одноразовый расчёт";
     renderEngineViews();
     engine.requestAnalysis({
       fen,
       multipv: expectedPvs,
       depth: QUICK_ANALYSIS_DEPTH,
       onUpdate: (lines) => {
-        if (!isCurrentAnalysis()) return;
+        if (!isCurrentAnalysis() || cloudWon) return;
         const normalized = lines.map((line) => ({ ...line, fen, positionId, analysisId }));
         const snapshot = state.analysisController?.acceptProgressLines(normalized, expectedPvs, analysisId);
         if (!snapshot) return;
+        localLinePublished = true;
         state.latestPublishedSnapshot = snapshot;
         applyDisplayedSnapshot(snapshot);
         renderEngineViews();
+        if (snapshot.best) markStartupOnce("first-valid-line");
+        if (snapshot.second) markStartupOnce("first-valid-pv-1-to-2");
+        if (snapshot.creative) markStartupOnce("first-valid-pv-1-to-3");
         if (snapshot.creative && snapshot.best && snapshot.second) markStartupOnce("first-safe-three-recommendations");
       },
       onComplete: (lines) => {
-        if (!isCurrentAnalysis()) return;
+        if (!isCurrentAnalysis() || cloudWon) return;
+        localLinePublished = true;
         if (!acceptCandidateSnapshot(lines, fen, expectedPvs, analysisId, { allowPartial: true }) || !publishFinalResult()) {
           state.analysisController?.fail("Stockfish не вернул валидный префикс линий на глубине 5 ply.");
           state.engineStatus = "Ошибка Stockfish";
@@ -993,13 +1005,13 @@ function analyzeCurrent() {
       onError: fail
     });
   };
-  if (!state.cloudEvalEnabled) {
-    runLocalCalculation();
-    return;
-  }
+  runLocalCalculation();
+  if (!state.cloudEvalEnabled) return;
   void requestCloudPreview(fen, positionId).then((cloudResult) => {
-    if (!isCurrentAnalysis()) return;
+    if (!isCurrentAnalysis() || localLinePublished || state.analysisController?.finalResult) return;
     if (acceptCloudResult(cloudResult, fen, positionId, analysisId, config)) {
+      cloudWon = true;
+      engine.stop();
       state.engineStatus = "Результат получен из кэша Lichess";
       renderEngineViews();
       markStartupOnce("analysis-complete");
@@ -1009,10 +1021,7 @@ function analyzeCurrent() {
       }
       return;
     }
-    runLocalCalculation();
-  }).catch(() => {
-    if (isCurrentAnalysis()) runLocalCalculation();
-  });
+  }).catch(() => {});
 }
 
 function showToast(message) {

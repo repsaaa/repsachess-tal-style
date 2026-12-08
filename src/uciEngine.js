@@ -49,7 +49,7 @@ function resourceSettings() {
 }
 
 export class UciEngine {
-  constructor(scriptUrl, startupTimeoutMs = 120000) {
+  constructor(scriptUrl, startupTimeoutMs = 120000, searchTimeoutMs = 120000, now = () => globalThis.performance?.now?.() ?? Date.now()) {
     this.scriptUrl = scriptUrl;
     this.profile = "full";
     this.worker = null;
@@ -59,9 +59,13 @@ export class UciEngine {
     this.failure = null;
     this.watchdogTimer = null;
     this.watchdogToken = null;
+    this.searchDeadlineTimer = null;
+    this.searchDeadlineToken = null;
     this.startupTimer = null;
     this.startupToken = null;
     this.startupTimeoutMs = Math.max(1, Number(startupTimeoutMs) || 120000);
+    this.searchTimeoutMs = Math.max(1, Number(searchTimeoutMs) || 120000);
+    this.now = now;
     this.options = new Map();
     this.nextAnalysisId = 0;
     this.progressPort = null;
@@ -156,6 +160,10 @@ export class UciEngine {
   }
 
   handleLine(line) {
+    if (this.active && this.isSearchDeadlineExpired(this.searchDeadlineToken)) {
+      this.expireSearchDeadline(this.searchDeadlineToken);
+      return;
+    }
     if (this.active) this.resetWatchdog(this.active);
     if (line.startsWith("option name ")) {
       this.readOption(line);
@@ -198,6 +206,7 @@ export class UciEngine {
     }
     if (line.startsWith("bestmove ")) {
       this.clearWatchdog();
+      this.clearSearchDeadline();
       const completed = this.active;
       this.active = null;
       if (completed && !completed.cancelled) {
@@ -245,6 +254,51 @@ export class UciEngine {
     const moves = this.active.rootMoves.length ? " searchmoves " + this.active.rootMoves.join(" ") : "";
     this.worker.postMessage("go depth " + this.active.depth + moves);
     this.resetWatchdog(this.active);
+    this.startSearchDeadline(this.active);
+  }
+
+  startSearchDeadline(job) {
+    this.clearSearchDeadline();
+    const token = { job, worker: this.worker, deadline: this.now() + this.searchTimeoutMs };
+    this.searchDeadlineToken = token;
+    this.searchDeadlineTimer = setTimeout(() => this.expireSearchDeadline(token), this.searchTimeoutMs);
+  }
+
+  isSearchDeadlineExpired(token) {
+    return Boolean(token && token === this.searchDeadlineToken && this.now() >= token.deadline);
+  }
+
+  expireSearchDeadline(token) {
+    if (token !== this.searchDeadlineToken || this.worker !== token.worker || this.active !== token.job) return;
+    const remaining = token.deadline - this.now();
+    if (remaining > 0) {
+      this.searchDeadlineTimer = setTimeout(() => this.expireSearchDeadline(token), remaining);
+      return;
+    }
+    this.searchDeadlineToken = null;
+    this.searchDeadlineTimer = null;
+    // A superseded search that never acknowledges `stop` must not poison the
+    // queued position. Restart the Worker and let the existing pending job run.
+    if (token.job.cancelled && this.pending) {
+      this.clearWatchdog();
+      this.worker?.terminate();
+      this.progressPort?.close?.();
+      this.progressPort = null;
+      this.worker = null;
+      this.active = null;
+      this.ready = false;
+      this.options.clear();
+      this.failure = null;
+      this.start();
+      return;
+    }
+    this.handleWorkerError("Stockfish превысил жёсткий предел времени поиска (" + Math.ceil(this.searchTimeoutMs / 1000) + " с) без bestmove.");
+  }
+
+  clearSearchDeadline() {
+    clearTimeout(this.searchDeadlineTimer);
+    this.searchDeadlineTimer = null;
+    this.searchDeadlineToken = null;
   }
 
   resetWatchdog(job) {
@@ -286,6 +340,7 @@ export class UciEngine {
   handleWorkerError(message) {
     this.clearStartupWatchdog();
     this.clearWatchdog();
+    this.clearSearchDeadline();
     const retry = this.pending || (this.active && !this.active.cancelled ? this.active : null);
     this.worker?.terminate();
     this.progressPort?.close?.();
@@ -310,6 +365,7 @@ export class UciEngine {
   terminate() {
     this.clearStartupWatchdog();
     this.clearWatchdog();
+    this.clearSearchDeadline();
     this.worker?.terminate();
     this.progressPort?.close?.();
     this.progressPort = null;

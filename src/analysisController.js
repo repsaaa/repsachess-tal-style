@@ -132,6 +132,11 @@ export class AnalysisController {
     const previousCountAtDepth = previous?.objectiveDepth === depth ? previous.candidates.length : 0;
     const addedRank = prefix.length > previousCountAtDepth;
     if (earlyCreative || fullPoolCreativeRefinement) this.creativeStageCount += 1;
+    // Keep the entire previously rendered set when a deeper iteration is only
+    // partially available. Never mix a new-depth best move with old-depth
+    // second/creative arrows.
+    if (newDepth && previous &&
+        ((previous.second && !next.second) || (previous.creative && !next.creative))) return null;
     if (!newDepth && !addedRank && !addedSecond && !earlyCreative && !fullPoolCreativeRefinement) return null;
     this.publishedSnapshot = next;
     return next;
@@ -174,7 +179,7 @@ export class AnalysisController {
     if (reason === "cloud-cache" &&
         !isCompleteMultiPvSnapshot(finalSnapshot, this.objectiveExpectedPvs, this.positionId, this.fen)) return false;
     const candidates = partial
-      ? (this.progressSnapshot?.candidates || this.progressSnapshot || finalSnapshot)
+      ? (this.publishedSnapshot?.candidates || this.progressSnapshot?.candidates || this.progressSnapshot || finalSnapshot)
       : finalSnapshot;
     const best = candidates[0];
     const second = candidates[1] || null;

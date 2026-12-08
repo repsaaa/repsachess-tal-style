@@ -78,7 +78,7 @@ test("Full analysis failure does not retry on Lite or accept a stale watchdog", 
     const fullWorker = runtime.workers[0];
     fullWorker.onmessage({ data: "uciok" });
     fullWorker.onmessage({ data: "readyok" });
-    const staleSearchTimer = runtime.timers.at(-1);
+    const staleSearchTimer = runtime.timers.filter((timer) => timer.delay === 90000).at(-1);
     const retriedJob = engine.active;
     assert.equal(staleSearchTimer.delay, 90000);
 
@@ -95,6 +95,132 @@ test("Full analysis failure does not retry on Lite or accept a stale watchdog", 
     assert.equal(engine.active, null);
     assert.notEqual(engine.active, retriedJob);
     assert.equal(errors, 1);
+  } finally {
+    engine.terminate();
+    runtime.restore();
+  }
+});
+
+test("an absolute search deadline expires even when info messages keep resetting the idle watchdog", () => {
+  const runtime = installFakeRuntime();
+  let now = 0;
+  const engine = new UciEngine("stockfish-full.js", 25, 120000, () => now);
+  let errors = 0;
+  let message = "";
+  try {
+    engine.requestAnalysis({ fen: START_POSITION, depth: 5, onError: (value) => { errors += 1; message = value; } });
+    const worker = runtime.workers[0];
+    worker.onmessage({ data: "uciok" });
+    worker.onmessage({ data: "readyok" });
+    const hardDeadline = runtime.timers.find((timer) => timer.delay === 120000 && !timer.cleared);
+    assert.ok(hardDeadline, "a separate hard wall-clock deadline starts with the search");
+    assert.equal(engine.searchTimeoutMs, 120000);
+
+    for (let index = 0; index < 8; index += 1) {
+      worker.onmessage({ data: "info depth 3 multipv 1 score cp 20 pv e2e4 e7e5" });
+    }
+    assert.equal(hardDeadline.cleared, false, "info traffic does not extend or clear the hard deadline");
+    assert.ok(runtime.timers.filter((timer) => timer.delay === 90000).length >= 9,
+      "the independent idle watchdog may continue to reset on engine traffic");
+
+    now = 120000;
+    hardDeadline.callback();
+    assert.equal(worker.terminated, true);
+    assert.equal(engine.active, null);
+    assert.equal(errors, 1);
+    assert.match(message, /жёсткий предел времени поиска/i);
+    hardDeadline.callback();
+    assert.equal(errors, 1, "a stale deadline callback is idempotent");
+  } finally {
+    engine.terminate();
+    runtime.restore();
+  }
+});
+
+test("bestmove clears the absolute deadline so it cannot fail a finished analysis", () => {
+  const runtime = installFakeRuntime();
+  const engine = new UciEngine("stockfish-full.js", 25, 120000);
+  let errors = 0;
+  let completed = 0;
+  try {
+    engine.requestAnalysis({ fen: START_POSITION, depth: 5, multipv: 1,
+      onComplete: () => { completed += 1; }, onError: () => { errors += 1; } });
+    const worker = runtime.workers[0];
+    worker.onmessage({ data: "uciok" });
+    worker.onmessage({ data: "readyok" });
+    const hardDeadline = runtime.timers.find((timer) => timer.delay === 120000 && !timer.cleared);
+    worker.onmessage({ data: "info depth 5 multipv 1 score cp 20 wdl 400 400 200 pv e2e4 e7e5" });
+    worker.onmessage({ data: "bestmove e2e4" });
+    assert.equal(completed, 1);
+    assert.equal(hardDeadline.cleared, true);
+    hardDeadline.callback();
+    assert.equal(errors, 0);
+  } finally {
+    engine.terminate();
+    runtime.restore();
+  }
+});
+
+test("a delayed deadline timer cannot accept bestmove after the monotonic wall-clock limit", () => {
+  const runtime = installFakeRuntime();
+  let now = 100;
+  const engine = new UciEngine("stockfish-full.js", 25, 1000, () => now);
+  let errors = 0;
+  let completed = 0;
+  try {
+    engine.requestAnalysis({ fen: START_POSITION, depth: 5, multipv: 1,
+      onComplete: () => { completed += 1; }, onError: (message) => {
+        errors += 1;
+        assert.match(message, /жёсткий предел времени поиска/i);
+      } });
+    const worker = runtime.workers[0];
+    worker.onmessage({ data: "uciok" });
+    worker.onmessage({ data: "readyok" });
+    const deadline = runtime.timers.find((timer) => timer.delay === 1000 && !timer.cleared);
+    assert.ok(deadline);
+
+    // Model browser suspension: the timeout callback has not run, but a queued
+    // bestmove is delivered after the monotonic search deadline.
+    now += 1001;
+    worker.onmessage({ data: "info depth 5 multipv 1 score cp 20 wdl 400 400 200 pv e2e4 e7e5" });
+    worker.onmessage({ data: "bestmove e2e4" });
+    assert.equal(completed, 0, "late UCI messages must not beat a delayed timer callback");
+    assert.equal(errors, 1);
+    assert.equal(worker.terminated, true);
+    assert.equal(engine.active, null);
+  } finally {
+    engine.terminate();
+    runtime.restore();
+  }
+});
+
+test("a hung cancelled Worker is replaced so the newest queued position can continue", () => {
+  const runtime = installFakeRuntime();
+  let now = 0;
+  const engine = new UciEngine("stockfish-full.js", 25, 1000, () => now);
+  let errors = 0;
+  try {
+    engine.requestAnalysis({ fen: START_POSITION, depth: 5, onError: () => { errors += 1; } });
+    const oldWorker = runtime.workers[0];
+    oldWorker.onmessage({ data: "uciok" });
+    oldWorker.onmessage({ data: "readyok" });
+    const newFen = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1";
+    engine.requestAnalysis({ fen: newFen, depth: 5, onError: () => { errors += 1; } });
+    const deadline = runtime.timers.find((timer) => timer.delay === 1000 && !timer.cleared);
+    assert.equal(engine.active.cancelled, true);
+    assert.equal(engine.pending.fen, newFen);
+
+    now = 1001;
+    deadline.callback();
+    assert.equal(oldWorker.terminated, true);
+    assert.equal(runtime.workers.length, 2, "the latest queued position gets a replacement Worker");
+    assert.equal(errors, 0, "an abandoned search timeout does not fail the new position");
+    const replacement = runtime.workers[1];
+    replacement.onmessage({ data: "uciok" });
+    replacement.onmessage({ data: "readyok" });
+    assert.equal(engine.active.fen, newFen);
+    assert.ok(replacement.commands.includes("position fen " + newFen));
+    assert.ok(replacement.commands.includes("go depth 5"));
   } finally {
     engine.terminate();
     runtime.restore();

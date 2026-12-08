@@ -53,11 +53,9 @@ test("publishes best, second, and only safe creative lines sequentially by coher
   assert.equal(third.objectiveDepth, 1, "early recommendations do not wait for target depth 40");
 
   const deeperBest = controller.acceptProgressLines(linesAt(2).slice(0, 1), 4);
-  assert.equal(deeperBest.objectiveDepth, 2);
-  assert.equal(deeperBest.best.uci, "e2e4");
-  assert.equal(deeperBest.second, null, "a deeper best line is not mixed with second/creative lines from an older depth");
+  assert.equal(deeperBest, null, "rank one at a deeper depth does not replace a coherent older set");
   const deeperSecond = controller.acceptProgressLines(linesAt(2).slice(0, 2), 4);
-  assert.equal(deeperSecond.second.uci, "d2d4");
+  assert.equal(deeperSecond, null, "rank two still waits for the previously visible creative line");
   const deeper = controller.acceptProgressLines(linesAt(2).slice(0, 3), 4);
   assert.equal(deeper.objectiveDepth, 2);
   assert.equal(deeper.second.uci, "d2d4");
@@ -69,8 +67,8 @@ test("publishes best, second, and only safe creative lines sequentially by coher
   assert.equal(controller.publishedSnapshot.best.cp, 3);
 
   const thirdDepthBest = controller.acceptProgressLines(linesAt(3).slice(0, 1), 4);
-  assert.equal(thirdDepthBest.best.depth, 3);
-  assert.equal(thirdDepthBest.second, null);
+  assert.equal(thirdDepthBest, null, "the last coherent three-arrow set stays visible during the next iteration");
+  assert.equal(controller.publishedSnapshot.objectiveDepth, 2);
   const nextDepth = controller.acceptProgressLines(linesAt(3).slice(0, 3), 4);
   assert.equal(nextDepth.objectiveDepth, 3);
   assert.equal(nextDepth.best.uci, "e2e4");
