@@ -137,6 +137,79 @@ test("an absolute search deadline expires even when info messages keep resetting
   }
 });
 
+test("a silent Worker during search publishes a timeout callback so the last valid lines can be retained", () => {
+  const runtime = installFakeRuntime();
+  const engine = new UciEngine("stockfish-full.js", 25, 120000);
+  let timeouts = 0;
+  let errors = 0;
+  let publishedLines = 0;
+  let message = "";
+  try {
+    engine.requestAnalysis({ fen: START_POSITION, depth: 10,
+      onUpdate: (lines) => { publishedLines = Math.max(publishedLines, lines.length); },
+      onTimeout: (value) => { timeouts += 1; message = value; },
+      onError: () => { errors += 1; } });
+    const worker = runtime.workers[0];
+    worker.onmessage({ data: "uciok" });
+    worker.onmessage({ data: "readyok" });
+    worker.onmessage({ data: "info depth 5 multipv 1 score cp 20 wdl 400 400 200 pv e2e4 e7e5" });
+    const idleWatchdog = runtime.timers.filter((timer) => timer.delay === 90000 && !timer.cleared).at(-1);
+    assert.ok(idleWatchdog, "the search idle watchdog is armed independently");
+
+    // The worker has gone completely silent. The controller must get its
+    // timeout path so it can freeze the last coherent snapshot as partial.
+    idleWatchdog.callback();
+    assert.equal(timeouts, 1);
+    assert.match(message, /долго не отвечает во время поиска/i);
+    assert.equal(publishedLines, 1, "the last valid PV reached the timeout handler for partial finalization");
+    assert.equal(errors, 0, "silent search is not reported as an ordinary startup/worker error");
+    assert.equal(worker.terminated, true);
+    assert.equal(engine.active, null);
+    idleWatchdog.callback();
+    assert.equal(timeouts, 1, "stale idle callbacks are idempotent");
+  } finally {
+    engine.terminate();
+    runtime.restore();
+  }
+});
+
+test("an idle timeout from a cancelled Worker restarts it for the newest queued FEN", () => {
+  const runtime = installFakeRuntime();
+  const engine = new UciEngine("stockfish-full.js", 25, 120000);
+  let errors = 0;
+  let timeouts = 0;
+  try {
+    engine.requestAnalysis({ fen: START_POSITION, depth: 10,
+      onTimeout: () => { timeouts += 1; }, onError: () => { errors += 1; } });
+    const oldWorker = runtime.workers[0];
+    oldWorker.onmessage({ data: "uciok" });
+    oldWorker.onmessage({ data: "readyok" });
+    const nextFen = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1";
+    engine.requestAnalysis({ fen: nextFen, depth: 10,
+      onTimeout: () => { timeouts += 1; }, onError: () => { errors += 1; } });
+    const idleWatchdog = runtime.timers.filter((timer) => timer.delay === 90000 && !timer.cleared).at(-1);
+    assert.equal(engine.active.cancelled, true);
+    assert.equal(engine.pending.fen, nextFen);
+
+    idleWatchdog.callback();
+    assert.equal(oldWorker.terminated, true);
+    assert.equal(runtime.workers.length, 2);
+    assert.equal(engine.pending.fen, nextFen, "the newest FEN remains queued through Worker recovery");
+    assert.equal(timeouts, 0, "an abandoned search timeout does not fail the new position");
+    assert.equal(errors, 0);
+
+    const replacement = runtime.workers[1];
+    replacement.onmessage({ data: "uciok" });
+    replacement.onmessage({ data: "readyok" });
+    assert.equal(engine.active.fen, nextFen);
+    assert.ok(replacement.commands.includes("position fen " + nextFen));
+    assert.ok(replacement.commands.includes("go depth 10"));
+  } finally {
+    engine.terminate();
+    runtime.restore();
+  }
+});
+
 test("bestmove clears the absolute deadline so it cannot fail a finished analysis", () => {
   const runtime = installFakeRuntime();
   const engine = new UciEngine("stockfish-full.js", 25, 120000);

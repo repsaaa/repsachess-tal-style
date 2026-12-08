@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { canonicalPositionId } from "../src/core.js";
-import { AnalysisController, retainStrongerSnapshot } from "../src/analysisController.js";
+import { AnalysisController, retainStrongerSnapshot, resolveSearchTimeoutResult } from "../src/analysisController.js";
 
 const fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 const moves = ["e2e4", "d2d4", "g1f3", "c2c4", "b1c3", "g2g3", "e2e3", "d2d3", "b2b3", "g2g4"];
@@ -111,6 +111,18 @@ test("hard timeout does not replace a retained deeper result for the same positi
   assert.equal(retainStrongerSnapshot(prior, equalDepthUpdate, 10), equalDepthUpdate);
   assert.equal(retainStrongerSnapshot(prior, { ...shallowPartial, positionId: "other" }, 10).positionId, "other");
   assert.equal(retainStrongerSnapshot(prior, { ...shallowPartial, configKey: "changed" }, 10).configKey, "changed");
+});
+
+test("a search timeout with no fresh lines keeps only a matching retained Stockfish result", () => {
+  const prior = { source: "stockfish", positionId: canonicalPositionId(fen), configKey: '{"profile":"fast"}', objectiveDepth: 10 };
+  assert.deepEqual(resolveSearchTimeoutResult(null, prior, prior.positionId, prior.configKey), { result: prior, retained: true });
+  assert.equal(resolveSearchTimeoutResult(null, { ...prior, source: "lichess-cloud-eval" }, prior.positionId, prior.configKey), null);
+  assert.equal(resolveSearchTimeoutResult(null, prior, "different-position", prior.configKey), null);
+  assert.equal(resolveSearchTimeoutResult(null, prior, prior.positionId, "different-config"), null);
+  const freshPartial = { ...prior, objectiveDepth: 12 };
+  assert.deepEqual(resolveSearchTimeoutResult(freshPartial, prior, prior.positionId, prior.configKey), { result: freshPartial, retained: false });
+  const shallowPartial = { ...prior, objectiveDepth: 3 };
+  assert.deepEqual(resolveSearchTimeoutResult(shallowPartial, prior, prior.positionId, prior.configKey), { result: prior, retained: true });
 });
 
 test("finalizes a depth-ten contiguous prefix when Stockfish returns fewer than requested lines", () => {

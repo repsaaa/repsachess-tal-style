@@ -15,7 +15,7 @@ import {
   validatePositionFen
 } from "./core.js";
 import { UciEngine } from "./uciEngine.js";
-import { AnalysisController, retainStrongerSnapshot } from "./analysisController.js";
+import { AnalysisController, retainStrongerSnapshot, resolveSearchTimeoutResult } from "./analysisController.js";
 import { cloudResultAsMultiPvSnapshot, LichessCloudEvalClient } from "./lichessCloudEval.js";
 import { eraseEditorPiece, moveEditorPiece, placeEditorPiece, rememberEditorChange, restoreEditorHistory, setEditorTurn } from "./editor.js";
 import "./style.css";
@@ -1009,12 +1009,19 @@ function analyzeCurrent() {
       onTimeout: (message) => {
         if (!isCurrentAnalysis()) return;
         const partial = state.analysisController?.publishFinal({ reason: "hard-timeout" });
-        if (!partial) {
+        const timeoutResult = resolveSearchTimeoutResult(partial, state.latestPublishedSnapshot, positionId, configKey);
+        if (!timeoutResult) {
           fail(message);
           return;
         }
-        const displayed = retainStrongerSnapshot(state.latestPublishedSnapshot, partial, state.displayedDepthFloor);
-        state.finalResult = partial;
+        if (timeoutResult.retained) {
+          state.finalResult = timeoutResult.result;
+          state.engineStatus = "Целевая глубина не достигнута · сохранён предыдущий результат " + timeoutResult.result.objectiveDepth + " ply";
+          renderEngineViews();
+          return;
+        }
+        const displayed = retainStrongerSnapshot(state.latestPublishedSnapshot, timeoutResult.result, state.displayedDepthFloor);
+        state.finalResult = displayed;
         if (displayed === partial) {
           state.latestPublishedSnapshot = partial;
           applyDisplayedSnapshot(partial);
@@ -1232,12 +1239,19 @@ function scheduleEditorPreview(delay = 280) {
       onTimeout: (message) => {
         if (!isCurrent()) return;
         const partial = state.analysisController?.publishFinal({ reason: "hard-timeout" });
-        if (!partial) {
+        const timeoutResult = resolveSearchTimeoutResult(partial, state.latestPublishedSnapshot, positionId, configKey);
+        if (!timeoutResult) {
           onError(message);
           return;
         }
-        const displayed = retainStrongerSnapshot(state.latestPublishedSnapshot, partial, state.displayedDepthFloor);
-        state.finalResult = partial;
+        if (timeoutResult.retained) {
+          state.finalResult = timeoutResult.result;
+          activeEditor.status = "Цель глубины не достигнута · сохранён предыдущий результат " + timeoutResult.result.objectiveDepth + " ply";
+          renderEngineViews();
+          return;
+        }
+        const displayed = retainStrongerSnapshot(state.latestPublishedSnapshot, timeoutResult.result, state.displayedDepthFloor);
+        state.finalResult = displayed;
         if (displayed === partial) {
           state.latestPublishedSnapshot = partial;
           applyDisplayedSnapshot(partial);

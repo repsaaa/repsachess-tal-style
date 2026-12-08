@@ -281,16 +281,7 @@ export class UciEngine {
     // A superseded search that never acknowledges `stop` must not poison the
     // queued position. Restart the Worker and let the existing pending job run.
     if (token.job.cancelled && this.pending) {
-      this.clearWatchdog();
-      this.worker?.terminate();
-      this.progressPort?.close?.();
-      this.progressPort = null;
-      this.worker = null;
-      this.active = null;
-      this.ready = false;
-      this.options.clear();
-      this.failure = null;
-      this.start();
+      this.restartForPendingSearch();
       return;
     }
     this.handleWorkerError("Stockfish превысил жёсткий предел времени поиска (" + Math.ceil(this.searchTimeoutMs / 1000) + " с) без bestmove.",
@@ -311,8 +302,32 @@ export class UciEngine {
       if (this.watchdogToken !== token || this.active !== job) return;
       this.watchdogToken = null;
       this.watchdogTimer = null;
-      this.handleWorkerError("Stockfish слишком долго не отвечает.");
+      // The old position was cancelled and has a newer queued request. Do not
+      // report the old Worker timeout against the new FEN; replace the hung
+      // Worker and continue with the pending request.
+      if (job.cancelled && this.pending) {
+        this.restartForPendingSearch();
+        return;
+      }
+      // An idle search has the same recovery semantics as the absolute search
+      // deadline: preserve the last coherent PV as a partial result instead of
+      // surfacing a generic engine error and discarding useful analysis.
+      this.handleWorkerError("Stockfish слишком долго не отвечает во время поиска.", { kind: "search-timeout" });
     }, 90000);
+  }
+
+  restartForPendingSearch() {
+    this.clearWatchdog();
+    this.clearSearchDeadline();
+    this.worker?.terminate();
+    this.progressPort?.close?.();
+    this.progressPort = null;
+    this.worker = null;
+    this.active = null;
+    this.ready = false;
+    this.options.clear();
+    this.failure = null;
+    this.start();
   }
 
   resetStartupWatchdog(message) {

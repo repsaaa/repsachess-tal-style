@@ -17,6 +17,18 @@ export function retainStrongerSnapshot(previous, incoming, depthFloor = 0) {
   return incoming;
 }
 
+export function resolveSearchTimeoutResult(partial, retained, positionId, configKey) {
+  const retainedMatches = retained?.source === "stockfish" && retained.positionId === positionId && retained.configKey === configKey;
+  if (partial && retainedMatches && Number(retained.objectiveDepth) > Number(partial.objectiveDepth)) {
+    return { result: retained, retained: true };
+  }
+  if (partial) return { result: partial, retained: false };
+  if (retainedMatches) {
+    return { result: retained, retained: true };
+  }
+  return null;
+}
+
 /** Owns one position's objective Stockfish search and publication boundary. */
 export class AnalysisController {
   constructor({ fen, config = {}, targetDepth = 0, analysisId } = {}) {
