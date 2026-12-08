@@ -8,7 +8,6 @@ export function cloneEditorSnapshot(editor) {
     ep: editor.ep,
     halfmove: editor.halfmove,
     fullmove: editor.fullmove,
-    fenDraft: editor.fenDraft,
     error: ""
   };
 }
@@ -29,7 +28,6 @@ export function restoreEditorHistory(editor, direction) {
   const snapshot = editor[from].pop();
   Object.assign(editor, snapshot);
   editor.source = null;
-  editor.fenDraft = null;
   editor.error = "";
   return true;
 }
@@ -40,7 +38,6 @@ export function setEditorTurn(editor, turn) {
   rememberEditorChange(editor);
   editor.turn = turn;
   editor.ep = "";
-  editor.fenDraft = null;
   editor.source = null;
   return true;
 }
@@ -62,7 +59,6 @@ function resetEditorMetadata(editor) {
   editor.ep = "";
   editor.halfmove = 0;
   editor.fullmove = 1;
-  editor.fenDraft = null;
   editor.error = "";
   editor.previewId = (editor.previewId || 0) + 1;
 }

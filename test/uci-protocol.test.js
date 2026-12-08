@@ -75,6 +75,53 @@ test("UCI chooses the latest complete same-depth MultiPV snapshot", () => {
   }
 });
 
+test("UCI starts a fresh MultiPV generation at every PV1 and finalizes only its coherent ranks", () => {
+  const runtime = installWorker();
+  const engine = new UciEngine("stockfish.js");
+  const updates = [];
+  let finalLines = null;
+  try {
+    engine.requestAnalysis({ fen: START, multipv: 3, depth: 10,
+      onUpdate: (lines) => updates.push(lines), onComplete: (lines) => { finalLines = lines; } });
+    const worker = runtime.workers[0];
+    ready(engine, worker);
+    worker.emit("info depth 8 multipv 1 score cp 40 pv e2e4 e7e5");
+    worker.emit("info depth 8 multipv 2 score cp 30 pv d2d4 d7d5");
+    worker.emit("info depth 8 multipv 3 score cp 20 pv g1f3 d7d5");
+    const generationOne = updates.at(-1).map((line) => line.snapshotGeneration);
+    worker.emit("info depth 8 multipv 1 score cp 50 pv e2e4 c7c5");
+    assert.deepEqual(updates.at(-1).map((line) => line.multipv), [1], "a new PV1 does not inherit stale ranks");
+    assert.ok(updates.at(-1)[0].snapshotGeneration > generationOne[0]);
+    worker.emit("info depth 8 multipv 2 score cp 45 pv d2d4 g8f6");
+    worker.emit("info depth 8 multipv 3 score cp 42 pv g1f3 g8f6");
+    worker.emit("bestmove e2e4");
+    assert.deepEqual(finalLines.map((line) => [line.multipv, line.cp]), [[1, 50], [2, 45], [3, 42]]);
+    assert.equal(new Set(finalLines.map((line) => line.snapshotGeneration)).size, 1);
+  } finally {
+    engine.terminate();
+    runtime.restore();
+  }
+});
+
+test("UCI final snapshot truncates contradictory ranks without inventing a better order", () => {
+  const runtime = installWorker();
+  const engine = new UciEngine("stockfish.js");
+  let result = null;
+  try {
+    engine.requestAnalysis({ fen: START, multipv: 3, depth: 10, onComplete: (lines) => { result = lines; } });
+    const worker = runtime.workers[0];
+    ready(engine, worker);
+    worker.emit("info depth 10 multipv 1 score cp 20 pv e2e4 e7e5");
+    worker.emit("info depth 10 multipv 2 score cp 80 pv d2d4 d7d5");
+    worker.emit("info depth 10 multipv 3 score cp 10 pv g1f3 d7d5");
+    worker.emit("bestmove e2e4");
+    assert.deepEqual(result.map((line) => line.multipv), [1], "only the valid ordered prefix is finalized");
+  } finally {
+    engine.terminate();
+    runtime.restore();
+  }
+});
+
 test("one go depth-ten search streams progressive lines, finalizes at bestmove, and then stops", () => {
   const runtime = installWorker();
   const engine = new UciEngine("stockfish.js");

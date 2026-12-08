@@ -5,8 +5,10 @@ import {
   evaluationBarFill,
   evaluationBarAnchor,
   formatEvaluation,
+  formatSideToMoveEvaluation,
   groupMoveHistory,
   getPositionOutcome,
+  isCandidateSafe,
   isCompleteMultiPvSnapshot,
   isValidMultiPvPrefix,
   positionFromEditor,
@@ -17,6 +19,7 @@ import {
 import { UciEngine } from "./uciEngine.js";
 import { AnalysisController, retainStrongerSnapshot, resolveSearchTimeoutResult } from "./analysisController.js";
 import { cloudResultAsMultiPvSnapshot, LichessCloudEvalClient } from "./lichessCloudEval.js";
+import { inspectPwaUpdate } from "./pwaUpdates.js";
 import { eraseEditorPiece, moveEditorPiece, placeEditorPiece, rememberEditorChange, restoreEditorHistory, setEditorTurn } from "./editor.js";
 import "./style.css";
 
@@ -47,6 +50,8 @@ engine.onProgress = (progress) => {
 let toastTimer;
 let editorPreviewTimer;
 let deferredInstallPrompt = null;
+let serviceWorkerRegistration = null;
+let reloadAfterServiceWorkerUpdate = false;
 const boundSquares = new WeakSet();
 let state = {
   root: null,
@@ -64,7 +69,7 @@ let state = {
   objectiveSecond: null,
   renderDeferred: false,
   engineStatus: "Загрузка Stockfish",
-  maxLoss: 50,
+  maxLoss: 100,
   // Cloud Eval is retained in the codebase but deliberately disabled in this
   // release. Ignore any legacy localStorage preference so no network request
   // can be enabled by an older installation's saved value.
@@ -286,7 +291,7 @@ function arrowSvgContent() {
     );
   };
   const best = result?.best;
-  const second = result?.second;
+  const second = visibleSecondCandidate(result);
   const creative = result?.creative;
   if (state.arrowVisibility.best && best?.uci) {
     add(best, result?.best ? "arrow-best" : "arrow-best arrow-cloud-preview", "arrow-blue");
@@ -302,6 +307,11 @@ function arrowSvgContent() {
     '<marker id="arrow-gray" markerWidth="0.16" markerHeight="0.16" refX="0.12" refY="0.08" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L0.16,0.08 L0,0.16 z" fill="#c4cbd0"/></marker>' +
     '<marker id="arrow-violet" markerWidth="0.16" markerHeight="0.16" refX="0.12" refY="0.08" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L0.16,0.08 L0,0.16 z" fill="#b487ff"/></marker></defs>' +
     arrows.join("");
+}
+
+function visibleSecondCandidate(result = displayResult()) {
+  return result?.best && result?.second?.uci && isCandidateSafe(result.best, result.second, state.maxLoss)
+    ? result.second : null;
 }
 
 function arrowSvg() {
@@ -426,11 +436,12 @@ function renderMoveHistory() {
 
 function secondRecommendationMarkup() {
   const result = displayResult();
-  if (!result?.second?.uci) return "";
-  const continuation = principalVariationText(result.second);
+  const second = visibleSecondCandidate(result);
+  if (!second?.uci) return "";
+  const continuation = principalVariationText(second);
   return '<div class="recommendation-item second-item"><span class="recommendation-label"><span class="legend-dot gray-dot"></span>Второй ход</span>' +
-    '<strong class="recommendation-move">' + escapeHtml(moveSan(analysisFen(), result.second.uci)) + "</strong>" +
-    '<span class="recommendation-eval">' + escapeHtml(formatEvaluation(result.second, new Chess(analysisFen()).turn())) + " · " + evaluationSourceLabel(result) + "</span>" +
+    '<strong class="recommendation-move">' + escapeHtml(moveSan(analysisFen(), second.uci)) + "</strong>" +
+    '<span class="recommendation-eval">' + escapeHtml(formatSideToMoveEvaluation(second)) + " · " + evaluationSourceLabel(result) + "</span>" +
     (continuation ? '<span class="recommendation-line" aria-label="Линия второго хода">' + escapeHtml(continuation) + "</span>" : "") + "</div>";
 }
 
@@ -442,12 +453,11 @@ function creativeRecommendationMarkup() {
     return '<div class="creative-empty"><span class="legend-dot violet-dot"></span><span>' + message + "</span></div>";
   }
   const move = moveSan(analysisFen(), candidate.uci);
-  const sideToMove = new Chess(analysisFen()).turn();
   const continuation = principalVariationText(candidate);
   return '<div class="recommendation-item creative-item"><span class="recommendation-label"><span class="legend-dot violet-dot"></span>' +
     "Творческий ход</span>" +
     '<strong class="recommendation-move">' + escapeHtml(move) + "</strong>" +
-    '<span class="recommendation-eval">' + escapeHtml(formatEvaluation(candidate, sideToMove)) +
+    '<span class="recommendation-eval">' + escapeHtml(formatSideToMoveEvaluation(candidate)) +
     " · " + evaluationSourceLabel(result) + "</span>" +
     (continuation ? '<span class="recommendation-line" aria-label="Линия творческого хода">' + escapeHtml(continuation) + "</span>" : "") + "</div>";
 }
@@ -468,7 +478,7 @@ function editorAnalysisMarkup() {
     (result ? evaluationBarHasWdl(result.best, turn) ? "Шкала WDL" : "Шкала нейтральная · WDL нет" : "Ожидаем расчёт") + "</span></div>" +
     '<div class="recommendation-item best-item"><span class="recommendation-label"><span class="legend-dot blue-dot"></span>Лучший ход</span>' +
     '<strong class="recommendation-move" id="editor-best-move">' + escapeHtml(result?.best?.uci ? moveSan(analysisFen(), result.best.uci) : "—") + "</strong>" +
-    '<span class="recommendation-eval" id="editor-best-eval">' + escapeHtml(formatEvaluation(result?.best, turn)) + " · " + evaluationSourceLabel(result) + "</span>" +
+    '<span class="recommendation-eval" id="editor-best-eval">' + escapeHtml(formatSideToMoveEvaluation(result?.best)) + " · " + evaluationSourceLabel(result) + "</span>" +
     '<span class="recommendation-line" id="editor-best-line">' + escapeHtml(principalVariationText(result?.best)) + "</span></div>" +
     '<div id="editor-second-slot">' + secondRecommendationMarkup() + "</div>" +
     '<div id="editor-creative-slot">' + creativeRecommendationMarkup() + "</div></section>";
@@ -578,7 +588,7 @@ function renderEngineViews() {
   if (board) {
     let overlay = board.querySelector(".arrow-overlay");
     const hasVisibleArrow = result && ((state.arrowVisibility.best && result.best?.uci) ||
-      (state.arrowVisibility.second && result.second?.uci) ||
+      (state.arrowVisibility.second && visibleSecondCandidate(result)?.uci) ||
       (state.arrowVisibility.creative && result.creative?.uci));
     const editing = state.modal === "editor" && state.editor;
     const showArrows = hasVisibleArrow && (!editing || state.editor.preview);
@@ -592,13 +602,13 @@ function renderEngineViews() {
   const bestMove = rootElement.querySelector("#best-move");
   if (bestMove) bestMove.textContent = result?.best?.uci ? moveSan(analysisFen(), result.best.uci) : "—";
   const bestEval = rootElement.querySelector("#best-eval");
-  if (bestEval) bestEval.textContent = (result ? formatEvaluation(result.best, game.turn()) : "—") + " · " + evaluationSourceLabel(result);
+  if (bestEval) bestEval.textContent = (result ? formatSideToMoveEvaluation(result.best) : "—") + " · " + evaluationSourceLabel(result);
   const bestLine = rootElement.querySelector("#best-line");
   if (bestLine) bestLine.textContent = principalVariationText(result?.best);
   const editorBestMove = rootElement.querySelector("#editor-best-move");
   if (editorBestMove) editorBestMove.textContent = result?.best?.uci ? moveSan(analysisFen(), result.best.uci) : "—";
   const editorBestEval = rootElement.querySelector("#editor-best-eval");
-  if (editorBestEval) editorBestEval.textContent = (result ? formatEvaluation(result.best, game.turn()) : "—") + " · " + evaluationSourceLabel(result);
+  if (editorBestEval) editorBestEval.textContent = (result ? formatSideToMoveEvaluation(result.best) : "—") + " · " + evaluationSourceLabel(result);
   const editorBestLine = rootElement.querySelector("#editor-best-line");
   if (editorBestLine) editorBestLine.textContent = principalVariationText(result?.best);
   const secondSlot = rootElement.querySelector("#second-slot");
@@ -682,10 +692,6 @@ function editorMarkup() {
     '<div class="tool-section"><h3>Рокировка</h3>' + editorRights() + "</div>" +
     '<div class="tool-section"><h3>Взятие на проходе</h3><input class="text-field" id="editor-ep" maxlength="2" placeholder="—" value="' +
     escapeHtml(editor.ep === "-" ? "" : editor.ep) + '"><p class="field-hint">Например, e3</p></div>' +
-    '<div class="tool-section"><h3>FEN</h3><input class="text-field" id="editor-fen" value="' +
-    escapeHtml(editor.fenDraft ?? positionFromEditor(editor.board, editor.turn, editor.rights, editor.ep, editor.halfmove, editor.fullmove)) + '">' +
-    '<button class="subtle-button full-width" data-action="load-fen">Загрузить FEN</button>' +
-    '<button class="subtle-button full-width" data-action="copy-fen">Копировать FEN</button></div>' +
     '<p id="editor-error" class="inline-error' + (editor.error ? "" : " hidden") + '" role="alert">' + escapeHtml(editor.error) + "</p>" +
     '<button class="primary-button full-width editor-apply-bottom" data-action="analyze-position">Применить позицию и открыть анализ</button></aside></main></div>';
 }
@@ -698,8 +704,8 @@ function settingsMarkup() {
     '<p class="field-hint">Синий, серый и безопасный фиолетовый ходы появляются из согласованных линий поиска. Итог фиксируется после bestmove на целевой глубине. Cloud Eval временно выключен; запросы в сеть не отправляются.</p>' +
     '<div class="setting-row"><div><strong>Допустимая потеря</strong><span>Максимальная разница от лучшего хода</span></div>' +
     '<output id="loss-value">' + (state.maxLoss / 100).toFixed(2) + "</output></div>" +
-    '<input id="loss-control" type="range" min="0" max="50" step="5" value="' + state.maxLoss + '">' +
-    '<p class="field-hint">Лимит меньше 0.50 пешки в равных и критических позициях.</p>' +
+    '<input id="loss-control" type="range" min="0" max="100" step="5" value="' + state.maxLoss + '">' +
+    '<p class="field-hint">Ходы №2 и творческая альтернатива показываются в пределах 1.00 пешки; проверка WDL также сохраняется.</p>' +
     '<div class="tool-section"><h3>Стрелки</h3>' +
     [["best", "Синий · лучший ход"], ["second", "Серый · второй ход"], ["creative", "Фиолетовый · творческий ход"]].map(([key, label]) =>
       '<label class="check-option"><input type="checkbox" data-arrow="' + key + '"' + (state.arrowVisibility[key] ? " checked" : "") +
@@ -749,8 +755,6 @@ function syncEditorDom() {
   screen.querySelectorAll("[data-right]").forEach((input) => { input.checked = Boolean(editor.rights[input.dataset.right]); });
   const epInput = screen.querySelector("#editor-ep");
   if (epInput && document.activeElement !== epInput) epInput.value = editor.ep || "";
-  const fenInput = screen.querySelector("#editor-fen");
-  if (fenInput && document.activeElement !== fenInput) fenInput.value = editor.fenDraft ?? editorFen();
   const preview = screen.querySelector("#editor-preview-toggle");
   if (preview) preview.checked = Boolean(editor.preview);
   const status = screen.querySelector("#editor-preview-state");
@@ -789,7 +793,7 @@ function render() {
     '<button class="subtle-button header-button" data-action="open-editor">Создать позицию</button>',
     '<button class="icon-button flip-header" data-action="flip" aria-label="Перевернуть доску" title="Перевернуть доску">⇅</button>',
     '<button class="icon-button" data-action="toggle-menu" aria-label="Меню">⋮</button>',
-    (state.menuOpen ? '<div class="menu-popover"><button data-action="open-editor">Редактор позиции</button><button data-action="open-settings">Настройки анализа</button><button data-action="import-fen">Ввести FEN</button><button data-action="reset-board">Начальная позиция</button><button data-action="install-app" class="' + (deferredInstallPrompt ? "" : "hidden") + '">Установить repsachess</button></div>' : ""),
+    (state.menuOpen ? '<div class="menu-popover"><button data-action="open-editor">Редактор позиции</button><button data-action="open-settings">Настройки анализа</button><button data-action="import-fen">Ввести FEN</button><button data-action="reset-board">Начальная позиция</button><button data-action="check-app-update">Проверить обновления</button><button data-action="install-app" class="' + (deferredInstallPrompt ? "" : "hidden") + '">Установить repsachess</button></div>' : ""),
     "</div></header>",
     '<section class="page-heading"><div><p class="eyebrow">repsachess · АНАЛИЗ</p><h1>Шахматный анализ</h1></div>',
     '<div class="session-chip"><span class="session-icon">◈</span><span>Позиция этого сеанса</span></div></section>',
@@ -809,7 +813,7 @@ function render() {
     '<aside class="analysis-column"><section class="recommendation-card"><div class="panel-heading"><div><p class="eyebrow">РЕКОМЕНДАЦИИ</p><h2>Подсказки</h2></div><button class="icon-button compact" data-action="open-settings" title="Настройки">⚙</button></div>',
     '<div class="recommendation-item best-item"><span class="recommendation-label"><span class="legend-dot blue-dot"></span>Лучший ход</span>',
     '<strong class="recommendation-move" id="best-move">' + escapeHtml(state.best ? moveSan(currentFen(), state.best.uci) : "—") + '</strong>',
-    '<span class="recommendation-eval" id="best-eval">' + escapeHtml(formatEvaluation(state.best, currentGame().turn())) + " · " + evaluationSourceLabel(result) + "</span>" + bestContinuationMarkup(result) + "</div>",
+    '<span class="recommendation-eval" id="best-eval">' + escapeHtml(formatSideToMoveEvaluation(state.best)) + " · " + evaluationSourceLabel(result) + "</span>" + bestContinuationMarkup(result) + "</div>",
     '<div id="engine-wait-slot">' + engineWaitingMarkup() + "</div>",
     '<div id="second-slot">' + secondRecommendationMarkup() + "</div>",
     '<div id="creative-slot">' + creativeRecommendationMarkup() + "</div>",
@@ -1086,7 +1090,6 @@ function openEditor() {
     fullmove: Number(fields[5] || 1),
     tray: null,
     source: null,
-    fenDraft: null,
     error: "",
     undo: [],
     redo: [],
@@ -1103,12 +1106,6 @@ function openEditor() {
 function editorFen() {
   const ep = state.editor.ep?.trim() || "-";
   return positionFromEditor(state.editor.board, state.editor.turn, state.editor.rights, ep, state.editor.halfmove, state.editor.fullmove);
-}
-
-function syncEditorFenField() {
-  if (!state.editor) return;
-  const field = rootElement.querySelector("#editor-fen");
-  if (field && document.activeElement !== field) field.value = editorFen();
 }
 
 function scheduleEditorPreview(delay = 280) {
@@ -1263,34 +1260,6 @@ function scheduleEditorPreview(delay = 280) {
       }
     });
   }, delay);
-}
-
-function loadEditorFen(value) {
-  state.editor.fenDraft = value;
-  try {
-    const game = validatePositionFen(value.trim());
-    validateCastling(game.fen());
-    rememberEditorChange(state.editor);
-    const fields = game.fen().split(" ");
-    const rights = fields[2] || "-";
-    state.editor.board = cloneBoard(game.board());
-    state.editor.turn = game.turn();
-    state.editor.rights = {
-      K: rights.includes("K"), Q: rights.includes("Q"),
-      k: rights.includes("k"), q: rights.includes("q")
-    };
-    state.editor.ep = fields[3] === "-" ? "" : fields[3];
-    state.editor.halfmove = Number(fields[4] || 0);
-    state.editor.fullmove = Number(fields[5] || 1);
-    state.editor.fenDraft = game.fen();
-    state.editor.error = "";
-    state.editor.status = "FEN загружен.";
-    render();
-    scheduleEditorPreview();
-  } catch (error) {
-    state.editor.error = error.message || "Некорректная FEN-позиция.";
-    render();
-  }
 }
 
 function validateCastling(fen) {
@@ -1518,7 +1487,6 @@ function handleAction(action) {
     state.editor.halfmove = 0;
     state.editor.fullmove = 1;
     state.editor.source = null;
-    state.editor.fenDraft = null;
     state.editor.error = "";
     const result = render();
     scheduleEditorPreview();
@@ -1533,23 +1501,12 @@ function handleAction(action) {
     state.editor.halfmove = 0;
     state.editor.fullmove = 1;
     state.editor.source = null;
-    state.editor.fenDraft = null;
     state.editor.error = "";
     const result = render();
     scheduleEditorPreview();
     return result;
   }
   if (action === "analyze-position") return applyEditorPosition();
-  if (action === "load-fen") {
-    return loadEditorFen(document.querySelector("#editor-fen")?.value || "");
-  }
-  if (action === "copy-fen") {
-    const fen = editorFen();
-    if (!navigator.clipboard?.writeText) return showToast("Буфер обмена недоступен в этом браузере.");
-    navigator.clipboard.writeText(fen).then(() => showToast("FEN скопирован."))
-      .catch(() => showToast("Не удалось скопировать FEN."));
-    return;
-  }
   if (action === "reset-board") {
     state.menuOpen = false;
     state.root = createNode(START_FEN);
@@ -1570,6 +1527,12 @@ function handleAction(action) {
     deferredInstallPrompt?.prompt();
     deferredInstallPrompt = null;
     return render();
+  }
+  if (action === "check-app-update") {
+    state.menuOpen = false;
+    render();
+    void checkForAppUpdate();
+    return;
   }
 }
 
@@ -1644,7 +1607,6 @@ function attachHandlers() {
     button.addEventListener("click", () => {
       if (!setEditorTurn(state.editor, button.dataset.turn)) return;
       state.editor.status = "Очередь хода изменена.";
-      syncEditorFenField();
       render();
       scheduleEditorPreview();
     });
@@ -1654,9 +1616,7 @@ function attachHandlers() {
     input.addEventListener("change", () => {
       rememberEditorChange(state.editor);
       state.editor.rights[input.dataset.right] = input.checked;
-      state.editor.fenDraft = null;
       state.editor.status = "Права рокировки изменены.";
-      syncEditorFenField();
       scheduleEditorPreview();
     });
   });
@@ -1686,16 +1646,10 @@ function attachHandlers() {
   });
   epInput?.addEventListener("input", () => {
     state.editor.ep = epInput.value.trim();
-    state.editor.fenDraft = null;
-    syncEditorFenField();
     scheduleEditorPreview();
   });
   epInput?.addEventListener("change", () => { state.editor.epInputSnapshotTaken = false; });
   epInput?.addEventListener("blur", () => { state.editor.epInputSnapshotTaken = false; });
-  const fenInput = rootElement.querySelector("#editor-fen");
-  fenInput?.addEventListener("input", () => {
-    state.editor.fenDraft = fenInput.value;
-  });
   const previewInput = rootElement.querySelector("#editor-preview-toggle");
   previewInput?.addEventListener("change", () => {
     state.editor.preview = previewInput.checked;
@@ -1724,7 +1678,15 @@ function attachHandlers() {
 function registerPwa() {
   if ("serviceWorker" in navigator) {
     if (import.meta.env.PROD && location.protocol !== "file:") {
-      navigator.serviceWorker.register(APP_BASE_PATH + "sw.js").catch(() => {
+      reloadAfterServiceWorkerUpdate = Boolean(navigator.serviceWorker.controller);
+      navigator.serviceWorker.addEventListener("controllerchange", () => {
+        if (!reloadAfterServiceWorkerUpdate) return;
+        reloadAfterServiceWorkerUpdate = false;
+        location.reload();
+      });
+      navigator.serviceWorker.register(APP_BASE_PATH + "sw.js").then((registration) => {
+        serviceWorkerRegistration = registration;
+      }).catch(() => {
         state.engineStatus = "Офлайн-кэш недоступен";
       });
     } else if (import.meta.env.DEV) {
@@ -1742,6 +1704,29 @@ function registerPwa() {
     deferredInstallPrompt = null;
     showToast("repsachess установлен.");
   });
+}
+
+async function checkForAppUpdate() {
+  if (!("serviceWorker" in navigator) || location.protocol === "file:") {
+    showToast("Автопроверка доступна для браузерной PWA.");
+    return;
+  }
+  if (/repsachess\/\d/.test(navigator.userAgent)) {
+    showToast("Для Android APK установите новую подписанную версию. Эта проверка обновляет только браузерную PWA.");
+    return;
+  }
+  const result = await inspectPwaUpdate(navigator.serviceWorker, APP_BASE_PATH, serviceWorkerRegistration);
+  if (result.registration) serviceWorkerRegistration = result.registration;
+  if (result.status === "unregistered") {
+    showToast("PWA ещё не установила офлайн-кэш. Перезагрузите страницу и повторите проверку.");
+  } else if (result.status === "update-found") {
+    reloadAfterServiceWorkerUpdate = Boolean(navigator.serviceWorker.controller);
+    showToast("Обновление найдено. После загрузки файлов версия откроется автоматически.");
+  } else if (result.status === "up-to-date") {
+    showToast("Установлена последняя браузерная версия.");
+  } else {
+    showToast("Не удалось проверить обновление. Проверьте подключение и повторите попытку.");
+  }
 }
 
 function installKeyboardNavigation() {

@@ -1,4 +1,4 @@
-import { canonicalPositionId, isCompleteMultiPvSnapshot, isValidMultiPvPrefix, isValidStockfishLine, selectStockfishAlternative } from "./core.js";
+import { canonicalPositionId, isCompleteMultiPvSnapshot, isOrderedMultiPvPrefix, isValidMultiPvPrefix, isValidStockfishLine, selectStockfishAlternative } from "./core.js";
 
 const COMPLETE_STATES = new Set(["completed", "manual-stop", "error"]);
 let nextAnalysisId = 0;
@@ -47,6 +47,7 @@ export class AnalysisController {
     this.objectiveExpectedPvs = 0;
     this.progressDepth = 0;
     this.progressLines = new Map();
+    this.progressGeneration = null;
     this.progressSnapshot = null;
     this.publishedSnapshot = null;
     this.creativeStageDepth = 0;
@@ -83,7 +84,7 @@ export class AnalysisController {
   acceptObjectiveSnapshot(lines, expectedPvs, analysisId = this.analysisId, { allowPartial = false } = {}) {
     if (COMPLETE_STATES.has(this.status) || this.finalResult ||
         analysisId !== this.analysisId || lines?.some((line) => line.analysisId != null && line.analysisId !== this.analysisId) ||
-        !(allowPartial
+        !isOrderedMultiPvPrefix(lines) || !(allowPartial
           ? isValidMultiPvPrefix(lines, expectedPvs, this.positionId, this.fen)
           : isCompleteMultiPvSnapshot(lines, expectedPvs, this.positionId, this.fen))) return false;
     const depth = lines[0].depth;
@@ -113,19 +114,25 @@ export class AnalysisController {
     const depth = Number(lines[0]?.depth);
     if (!Number.isInteger(depth) || depth < 1 || depth < this.progressDepth ||
         lines.some((line) => Number(line?.depth) !== depth)) return null;
-    const validLines = lines.filter((line) => line.multipv <= expectedPvs &&
-      isValidStockfishLine(this.fen, line, this.positionId));
-    if (depth > this.progressDepth && !validLines.some((line) => line.multipv === 1)) return null;
+    const generationValues = new Set(lines.map((line) => line.snapshotGeneration).filter((value) => value != null));
+    const taggedRows = lines.filter((line) => line.snapshotGeneration != null).length;
+    if (generationValues.size > 1 || (taggedRows > 0 && taggedRows !== lines.length) ||
+        !isValidMultiPvPrefix(lines, expectedPvs, this.positionId, this.fen) ||
+        !isOrderedMultiPvPrefix(lines)) return null;
+    const generation = generationValues.size ? [...generationValues][0] : `legacy-depth-${depth}`;
+    const newGeneration = generation !== this.progressGeneration || depth > this.progressDepth;
+    if (!newGeneration && lines.length < this.progressLines.size) return null;
+    if (depth > this.progressDepth && lines[0]?.multipv !== 1) return null;
     if (depth > this.progressDepth) {
       this.progressDepth = depth;
-      this.progressLines = new Map();
       this.creativeStageDepth = depth;
       this.creativeStageCount = 0;
     }
+    if (newGeneration) {
+      this.progressGeneration = generation;
+      this.progressLines = new Map();
+    }
     for (const line of lines) {
-      if (!validLines.includes(line)) continue;
-      // UCI may emit a better line for the same rank and depth. Keep the newest
-      // valid row; the controller still publishes only a coherent same-depth prefix.
       this.progressLines.set(line.multipv, Object.freeze({
         ...line,
         fen: this.fen,
@@ -139,6 +146,7 @@ export class AnalysisController {
       prefix.push(line);
     }
     if (!prefix.length) return null;
+    if (!isOrderedMultiPvPrefix(prefix)) return null;
     this.progressSnapshot = Object.freeze(prefix);
     this.objectiveCurrentDepth = Math.max(this.objectiveCurrentDepth, depth);
     if (this.status === "waiting" || this.status === "loading") this.status = "objective-analysis";
@@ -162,8 +170,10 @@ export class AnalysisController {
     // Keep the entire previously rendered set when a deeper iteration is only
     // partially available. Never mix a new-depth best move with old-depth
     // second/creative arrows.
+    const minimumRanksToReplace = previous?.creative ? 3 : previous?.second ? 2 : 1;
+    if (previous && prefix.length < minimumRanksToReplace) return null;
     if (newDepth && previous &&
-        ((previous.second && !next.second) || (previous.creative && !next.creative))) return null;
+        ((previous.second && !next.second) || (previous.creative && prefix.length < 3))) return null;
     if (!newDepth && !changedLine && !addedSecond && !earlyCreative && !fullPoolCreativeRefinement) return null;
     this.publishedSnapshot = next;
     return next;
@@ -177,7 +187,7 @@ export class AnalysisController {
       expectedPvs: candidates.length,
       positionId: this.positionId,
       fen: this.fen,
-      maxLoss: Number.isFinite(Number(this.config.maxLoss)) ? Number(this.config.maxLoss) : 50
+      maxLoss: Number.isFinite(Number(this.config.maxLoss)) ? Number(this.config.maxLoss) : 100
     });
     return Object.freeze({
       analysisId: this.analysisId,
@@ -215,7 +225,7 @@ export class AnalysisController {
       expectedPvs: candidates.length,
       positionId: this.positionId,
       fen: this.fen,
-      maxLoss: Number.isFinite(Number(this.config.maxLoss)) ? Number(this.config.maxLoss) : 50
+      maxLoss: Number.isFinite(Number(this.config.maxLoss)) ? Number(this.config.maxLoss) : 100
     });
     const creative = safeAlternative ? Object.freeze({ ...safeAlternative }) : null;
     const finalDepth = partial ? Number(candidates[0]?.depth || this.progressDepth) : this.objectiveDepth;

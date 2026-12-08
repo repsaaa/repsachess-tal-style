@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { canonicalPositionId } from "../src/core.js";
+import { canonicalPositionId, isCandidateSafe } from "../src/core.js";
 import { AnalysisController, retainStrongerSnapshot, resolveSearchTimeoutResult } from "../src/analysisController.js";
 
 const fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
@@ -85,6 +85,59 @@ test("publishes same-depth Stockfish refinements from a newer line with the same
   assert.equal(refined.best.cp, 44);
   assert.equal(refined.objectiveDepth, 4);
   assert.equal(refined.candidates.every((line) => line.depth === 4), true);
+});
+
+test("keeps the previous complete recommendation while a new MultiPV generation is incomplete", () => {
+  const controller = new AnalysisController({ fen, config: { maxLoss: 50 }, targetDepth: 40 });
+  const old = linesAt(8).slice(0, 3).map((line) => ({ ...line, snapshotGeneration: 1 }));
+  const initial = controller.acceptProgressLines(old, 10);
+  assert.ok(initial?.creative);
+
+  const nextBest = { ...linesAt(9)[0], snapshotGeneration: 2 };
+  assert.equal(controller.acceptProgressLines([nextBest], 10), null);
+  assert.equal(controller.publishedSnapshot, initial, "new PV1 alone does not clear a displayed pair/creative line");
+  const staleSecond = { ...linesAt(8)[1], snapshotGeneration: 1 };
+  assert.equal(controller.acceptProgressLines([nextBest, staleSecond], 10), null,
+    "ranks from different generations cannot form a pair");
+  assert.equal(controller.publishedSnapshot, initial);
+
+  const nextPair = [nextBest, { ...linesAt(9)[1], snapshotGeneration: 2 }];
+  assert.equal(controller.acceptProgressLines(nextPair, 10), null,
+    "the previous three-row set remains until the new packet contains a creative candidate rank");
+  const nextTriple = [...nextPair, { ...linesAt(9)[2], snapshotGeneration: 2 }];
+  const refreshed = controller.acceptProgressLines(nextTriple, 10);
+  assert.equal(refreshed.objectiveDepth, 9);
+  assert.equal(refreshed.candidates.every((line) => line.snapshotGeneration === 2), true);
+  assert.equal(refreshed.second.uci, "d2d4");
+});
+
+test("rejects inverted Stockfish rank scores without replacing the prior visible pair", () => {
+  const controller = new AnalysisController({ fen, targetDepth: 40 });
+  const visible = controller.acceptProgressLines(linesAt(5).slice(0, 2), 4);
+  assert.ok(visible?.second);
+  const inverted = linesAt(6, [20, 40]).map((line) => ({ ...line, snapshotGeneration: 100 }));
+  assert.equal(controller.acceptProgressLines(inverted, 4), null);
+  assert.equal(controller.publishedSnapshot, visible);
+});
+
+test("second and creative recommendations honor the 1.00-pawn boundary in controller snapshots", () => {
+  const controller = new AnalysisController({ fen, config: { maxLoss: 100 }, targetDepth: 40 });
+  const atLimit = controller.acceptProgressLines(linesAt(5, [200, 100, 100]), 10);
+  assert.equal(atLimit.second.uci, "d2d4");
+  assert.equal(atLimit.creative.uci, "g1f3");
+
+  const outsideLimit = new AnalysisController({ fen, config: { maxLoss: 100 }, targetDepth: 40 });
+  const rejected = outsideLimit.acceptProgressLines(linesAt(5, [200, 99, 99]), 10);
+  assert.equal(isCandidateSafe(rejected.best, rejected.second, 100), false,
+    "the objective second line remains available for analysis, but the UI safety predicate hides it above the limit");
+  assert.equal(rejected.creative, null);
+});
+
+test("controller rejects a MultiPV prefix that mixes tagged and untagged rows", () => {
+  const controller = new AnalysisController({ fen, targetDepth: 40 });
+  const mixed = linesAt(5).slice(0, 3).map((line, index) => index === 0 ? { ...line, snapshotGeneration: 7 } : line);
+  assert.equal(controller.acceptProgressLines(mixed, 10), null);
+  assert.equal(controller.publishedSnapshot, null);
 });
 
 test("hard search timeout fixes the last coherent recommendations as partial without claiming the target", () => {

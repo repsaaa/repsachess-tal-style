@@ -1,0 +1,27 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+
+const read = (path) => readFile(new URL(path, import.meta.url), "utf8");
+
+test("Board Editor is built from board controls and has no FEN import or copy workflow", async () => {
+  const [main, editor] = await Promise.all([read("../src/main.js"), read("../src/editor.js")]);
+  const markup = main.slice(main.indexOf("function editorMarkup()"), main.indexOf("function settingsMarkup()"));
+  assert.doesNotMatch(markup, /editor-fen|load-fen|copy-fen|Загрузить FEN|Копировать FEN/);
+  assert.doesNotMatch(main, /loadEditorFen|syncEditorFenField|fenDraft/);
+  assert.doesNotMatch(editor, /fenDraft/);
+  assert.match(main, /data-action="import-fen"/, "main Analysis Board keeps its independent FEN entry point");
+  assert.match(markup, /data-action="analyze-position"/, "the edited board can still be applied");
+});
+
+test("Android fits content below system bars and does not add a second WebView inset", async () => {
+  const [activity, css] = await Promise.all([
+    read("../android/app/src/main/java/com/repsachess/app/MainActivity.java"),
+    read("../src/style.css")
+  ]);
+  assert.match(activity, /setDecorFitsSystemWindows\(true\)/);
+  assert.doesNotMatch(activity, /setOnApplyWindowInsetsListener|setPadding\(systemBars/);
+  assert.match(css, /\.editor-screen\s*\{[^}]*inset:\s*env\(safe-area-inset-top\) 0 0/s);
+  assert.match(css, /\.editor-topbar\s*\{[^}]*position:\s*sticky;[^}]*top:\s*0;[^}]*z-index:\s*20/s);
+  assert.match(css, /\.editor-topbar \.icon-button, \.editor-topbar \.primary-button\s*\{[^}]*min-height:\s*44px/s);
+});

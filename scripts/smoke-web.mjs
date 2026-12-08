@@ -5,8 +5,8 @@ const server = await preview({
   configFile: "vite.config.js",
   preview: {
     host: "127.0.0.1",
-    port: 4179,
-    strictPort: true
+    port: 0,
+    strictPort: false
   }
 });
 

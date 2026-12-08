@@ -83,7 +83,7 @@ button { color: inherit; }
 .arrow-creative-overlap { stroke-width: .09; opacity: .98; }
 .evaluation-column { position: relative; min-height: 0; align-self: stretch; }
 .evaluation-bar { position: absolute; top: 5px; right: 4px; bottom: 5px; width: 16px; overflow: hidden; border: 1px solid #8e98a6; border-radius: 7px; background: #343942; }
-.eval-white-fill { position: absolute; left: 0; width: 100%; background: linear-gradient(0deg,#e1e4e9,#f7f8fa); }
+.eval-white-fill { position: absolute; left: 0; width: 100%; background: linear-gradient(0deg,#e1e4e9,#f7f8fa); transition: height .16s ease-out; }
 .eval-white-fill.eval-from-bottom { bottom: 0; }
 .eval-white-fill.eval-from-top { top: 0; background: linear-gradient(180deg,#f7f8fa,#e1e4e9); }
 .eval-center { position: absolute; top: 50%; left: -1px; right: -1px; height: 1px; background: #181b20; }
@@ -193,8 +193,9 @@ input[type="range"] { width: 100%; margin: 12px 0 3px; accent-color: var(--blue)
 .toast.visible { opacity: 1; transform: translate(-50%,0); }
 
 /* Full-screen editor: the board and both piece trays share one measured column. */
-.editor-screen { position: fixed; inset: env(safe-area-inset-top) 0 0; z-index: 60; overflow: auto; padding: 0 24px max(16px,env(safe-area-inset-bottom)); background: var(--bg); }
-.editor-topbar { position: sticky; top: 0; z-index: 4; display: flex; align-items: center; gap: 12px; height: 54px; margin: 0 -24px 9px; padding: 0 24px; border-bottom: 1px solid var(--line); background: #15171cf2; backdrop-filter: blur(12px); }
+.editor-screen { position: fixed; inset: env(safe-area-inset-top) 0 0; z-index: 60; overflow: auto; overscroll-behavior: contain; scroll-padding-top: 58px; padding: 0 24px max(16px,env(safe-area-inset-bottom)); background: var(--bg); }
+.editor-topbar { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 12px; min-height: 56px; margin: 0 -24px 9px; padding: 4px 24px; border-bottom: 1px solid var(--line); background: #15171cf2; backdrop-filter: blur(12px); }
+.editor-topbar .icon-button, .editor-topbar .primary-button { min-width: 44px; min-height: 44px; }
 .editor-topbar > div { display: grid; gap: 1px; }
 .editor-title { color: var(--muted); font-size: 10px; }
 .editor-apply-top { margin-left: auto; }
@@ -254,7 +255,7 @@ input[type="range"] { width: 100%; margin: 12px 0 3px; accent-color: var(--blue)
   .recommendation-eval { font-size: 12px; }
   .footer { font-size: 8px; }
   .editor-screen { padding-right: 10px; padding-left: 10px; }
-  .editor-topbar { height: 52px; margin-right: -10px; margin-left: -10px; padding: 0 10px; }
+  .editor-topbar { min-height: 56px; margin-right: -10px; margin-left: -10px; padding: 4px 10px; }
   .editor-topbar .icon-button { width: 44px; }
   .editor-apply-top { min-height: 44px; padding: 0 10px; font-size: 11px; }
   .editor-main { grid-template-columns: minmax(0,1fr); gap: 5px; }
@@ -297,7 +298,7 @@ input[type="range"] { width: 100%; margin: 12px 0 3px; accent-color: var(--blue)
   .analysis-column { gap: 5px; }
   .recommendation-card, .history-panel { padding: 8px; }
   .editor-screen { padding: 0 8px 6px; }
-  .editor-topbar { height: 42px; margin: 0 -8px 4px; padding: 0 8px; }
+  .editor-topbar { min-height: 48px; margin: 0 -8px 4px; padding: 2px 8px; }
   .editor-main { grid-template-columns: minmax(0,1fr) 225px; gap: 8px; }
   .editor-board-column { width: min(100%,calc(100dvh - 95px)); }
   .editor-piece-tray .palette-piece { height: 44px; min-height: 44px; }

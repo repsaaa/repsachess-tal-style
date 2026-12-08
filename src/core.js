@@ -14,9 +14,8 @@ function isIntegerScore(value) {
 }
 
 
-export function formatEvaluation(candidate, sideToMove = "w") {
+function formatScore(candidate, perspective) {
   if (!candidate) return "—";
-  const perspective = sideToMove === "b" ? -1 : 1;
   if (candidate.mate !== undefined && candidate.mate !== null) {
     const mate = Number(candidate.mate) * perspective;
     return mate > 0 ? "M" + mate : "−M" + Math.abs(mate);
@@ -25,6 +24,16 @@ export function formatEvaluation(candidate, sideToMove = "w") {
   const cp = Number(candidate.cp) * perspective;
   const pawns = (cp / 100).toFixed(2);
   return cp > 0 ? "+" + pawns : cp < 0 ? "−" + Math.abs(Number(pawns)).toFixed(2) : "0.00";
+}
+
+/** Display a Stockfish score from White's perspective. */
+export function formatEvaluation(candidate, sideToMove = "w") {
+  return formatScore(candidate, sideToMove === "b" ? -1 : 1);
+}
+
+/** UCI candidate scores are already expressed for the side that is to move. */
+export function formatSideToMoveEvaluation(candidate) {
+  return formatScore(candidate, 1);
 }
 
 export function evaluationBarAnchor(boardFlipped) {
@@ -138,6 +147,9 @@ export function isValidMultiPvPrefix(lines, expectedPvs, positionId = null, posi
   let snapshotFen = positionFen || lines.find((line) => line?.fen)?.fen || null;
   let snapshotId = positionId || (snapshotFen ? canonicalPositionId(snapshotFen) : null);
   if (snapshotFen && snapshotId !== canonicalPositionId(snapshotFen)) return false;
+  const generations = new Set(lines.map((line) => line?.snapshotGeneration).filter((value) => value != null));
+  const taggedRows = lines.filter((line) => line?.snapshotGeneration != null).length;
+  if (generations.size > 1 || (taggedRows > 0 && taggedRows !== lines.length)) return false;
   return lines.every((line, index) => {
     if (!line || line.multipv !== index + 1 || line.depth !== depth || line.bound != null ||
         !line.uci || typeof line.pv !== "string") return false;
@@ -150,6 +162,36 @@ export function isValidMultiPvPrefix(lines, expectedPvs, positionId = null, posi
     }
     return isValidStockfishLine(snapshotFen, line, snapshotId);
   });
+}
+
+/** UCI scores and WDL are expressed from the side-to-move perspective. */
+export function isOrderedMultiPvPrefix(lines) {
+  if (!Array.isArray(lines) || lines.length < 2) return Array.isArray(lines);
+  const wdlScore = (line) => {
+    if (!Array.isArray(line?.wdl) || line.wdl.length !== 3) return null;
+    const [wins, draws, losses] = line.wdl.map(Number);
+    const total = wins + draws + losses;
+    return total > 0 && [wins, draws, losses].every((value) => Number.isFinite(value) && value >= 0)
+      ? (wins + draws / 2) / total : null;
+  };
+  for (let index = 1; index < lines.length; index += 1) {
+    const better = lines[index - 1];
+    const worse = lines[index];
+    if (better.mate == null && worse.mate == null && isFiniteScore(better.cp) && isFiniteScore(worse.cp)) {
+      if (Number(better.cp) + 2 < Number(worse.cp)) return false;
+      continue;
+    }
+    if (better.mate != null && worse.mate != null && isIntegerScore(better.mate) && isIntegerScore(worse.mate)) {
+      // Positive mate: shorter is better. Negative mate: longer resistance is better.
+      const rank = (mate) => mate > 0 ? 100000 - mate : mate < 0 ? -100000 - mate : 0;
+      if (rank(Number(better.mate)) + 1 < rank(Number(worse.mate))) return false;
+      continue;
+    }
+    const betterWdl = wdlScore(better);
+    const worseWdl = wdlScore(worse);
+    if (betterWdl !== null && worseWdl !== null && betterWdl + 0.005 < worseWdl) return false;
+  }
+  return true;
 }
 
 export function isCompleteMultiPvSnapshot(lines, expectedPvs, positionId = null, positionFen = null) {
@@ -174,8 +216,8 @@ export function formatEvaluationDelta(best, candidate, sideToMove = "w") {
   return loss === 0 ? "0.00" : "−" + (loss / 100).toFixed(2);
 }
 
-export function evaluationSafetyLimit(best, maxLoss = 50) {
-  return Math.min(50, Math.max(0, Number(maxLoss) || 0));
+export function evaluationSafetyLimit(best, maxLoss = 100) {
+  return Math.min(100, Math.max(0, Number(maxLoss) || 0));
 }
 
 function expectedScore(wdl) {
@@ -195,7 +237,7 @@ export function wdlExpectedScoreLoss(best, candidate) {
   return Math.max(0, bestExpectedScore - candidateExpectedScore);
 }
 
-export function isCandidateSafe(best, candidate, maxLoss = 50) {
+export function isCandidateSafe(best, candidate, maxLoss = 100) {
   if (best?.bound || candidate?.bound) return false;
   const bestIsMate = best?.mate != null;
   const candidateIsMate = candidate?.mate != null;
@@ -220,9 +262,9 @@ export function isCandidateSafe(best, candidate, maxLoss = 50) {
 }
 
 /** Selects the lowest-ranked still-safe Stockfish alternative from #3 onward. */
-export function selectStockfishAlternative(lines, { expectedPvs, positionId, fen, maxLoss = 50 } = {}) {
+export function selectStockfishAlternative(lines, { expectedPvs, positionId, fen, maxLoss = 100 } = {}) {
   const count = expectedPvs ?? lines?.length;
-  if (!isCompleteMultiPvSnapshot(lines, count, positionId, fen) || count < 3) return null;
+  if (!isCompleteMultiPvSnapshot(lines, count, positionId, fen) || !isOrderedMultiPvPrefix(lines) || count < 3) return null;
   const baseline = lines[0];
   const candidates = lines.slice(2).filter((line) => isCandidateSafe(baseline, line, maxLoss));
   const candidate = candidates.at(-1);

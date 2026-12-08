@@ -1,4 +1,5 @@
 import { Chess } from "chess.js";
+import { isOrderedMultiPvPrefix } from "./core.js";
 
 export function parseInfoLine(line) {
   if (!line.startsWith("info ")) return null;
@@ -136,7 +137,8 @@ export class UciEngine {
       onComplete,
       onError,
       onTimeout,
-      depthSnapshots: new Map()
+      depthSnapshots: new Map(),
+      snapshotGeneration: 0
     };
     if (this.active) this.active.cancelled = true;
     this.pending = job;
@@ -194,14 +196,19 @@ export class UciEngine {
       const parsed = parseInfoLine(line);
       if (!parsed || !this.active || this.active.cancelled || !isLegalPrincipalVariation(this.active.fen, parsed.pv)) return;
       let snapshot = this.active.depthSnapshots.get(parsed.depth);
-      if (!snapshot) {
-        snapshot = new Map();
+      if (parsed.multipv === 1) {
+        snapshot = { generation: ++this.active.snapshotGeneration, rows: new Map() };
         this.active.depthSnapshots.set(parsed.depth, snapshot);
-      }
-      const previous = snapshot.get(parsed.multipv);
+      } else if (!snapshot) return;
+      const previous = snapshot.rows.get(parsed.multipv);
       if (previous?.bound === null && parsed.bound !== null) return;
-      snapshot.set(parsed.multipv, parsed);
-      const lines = [...snapshot.entries()].sort((a, b) => a[0] - b[0]).map(([, item]) => item);
+      snapshot.rows.set(parsed.multipv, { ...parsed, snapshotGeneration: snapshot.generation });
+      const lines = [];
+      for (let rank = 1; rank <= this.active.expectedPvs; rank += 1) {
+        const candidate = snapshot.rows.get(rank);
+        if (!candidate || candidate.bound !== null) break;
+        lines.push(candidate);
+      }
       this.active.onUpdate?.(lines);
       return;
     }
@@ -212,16 +219,17 @@ export class UciEngine {
       this.active = null;
       if (completed && !completed.cancelled) {
         const snapshots = [...completed.depthSnapshots.entries()].sort((a, b) => a[0] - b[0]);
-        const contiguousPrefix = (values) => {
+        const contiguousPrefix = (snapshot) => {
           const lines = [];
           for (let rank = 1; rank <= completed.expectedPvs; rank += 1) {
-            const entry = values.get(rank);
+            const entry = snapshot.rows.get(rank);
             if (!entry || entry.bound !== null) break;
+            if (!isOrderedMultiPvPrefix([...lines, entry])) break;
             lines.push(entry);
           }
           return lines;
         };
-        const analyzedSnapshots = snapshots.map(([depth, values]) => ({ depth, lines: contiguousPrefix(values) }))
+        const analyzedSnapshots = snapshots.map(([depth, snapshot]) => ({ depth, lines: contiguousPrefix(snapshot) }))
           .filter((snapshot) => snapshot.lines.length > 0);
         const targetSnapshot = analyzedSnapshots.find((snapshot) => snapshot.depth === completed.depth);
         const completeSnapshot = analyzedSnapshots.filter((snapshot) => snapshot.lines.length === completed.expectedPvs).at(-1);

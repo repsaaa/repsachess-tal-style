@@ -6,9 +6,9 @@ import { resolve } from "node:path";
 
 const pages = process.argv.includes("--pages");
 const basePath = pages ? "/repsachess-tal-style/" : "/";
-const port = pages ? 4182 : 4181;
+const port = Number(process.env.REPSACHESS_E2E_PORT) || 0;
 const server = await preview({ configFile: "vite.config.js", base: basePath,
-  preview: { host: "127.0.0.1", port, strictPort: true } });
+  preview: { host: "127.0.0.1", port, strictPort: port !== 0 } });
 const address = server.httpServer.address();
 const baseUrl = "http://127.0.0.1:" + address.port + basePath;
 const browser = await chromium.launch({ headless: true,
@@ -92,6 +92,35 @@ async function openPage(viewport = { width: 390, height: 844 }, { cloud, touch =
 }
 
 try {
+  // The configurable one-pawn cap applies to both the gray second move and
+  // the purple alternative; only a coherent real Stockfish prefix is used.
+  {
+    const { context, page } = await openPage({ width: 390, height: 844 }, { cloud: false });
+    await page.evaluate(() => {
+      const worker = window.__fakeStockfish.workers.at(-1);
+      worker.emitLine(10, 1, 200);
+      worker.emitLine(10, 2, 99);
+      worker.emitLine(10, 3, 98);
+    });
+    await page.waitForFunction(() => document.querySelector("#best-eval")?.textContent.includes("+2.00"));
+    assert.equal(await page.locator("#second-slot .second-item").count(), 0, "gray move is hidden above a 1.00-pawn loss");
+    assert.equal(await page.locator("#creative-slot .recommendation-item").count(), 0, "purple move is rejected above the 1.00-pawn limit");
+    await context.close();
+  }
+  {
+    const { context, page } = await openPage({ width: 390, height: 844 }, { cloud: false });
+    await page.evaluate(() => {
+      const worker = window.__fakeStockfish.workers.at(-1);
+      worker.emitLine(10, 1, 200);
+      worker.emitLine(10, 2, 100);
+      worker.emitLine(10, 3, 100);
+    });
+    await page.waitForFunction(() => document.querySelector("#creative-slot .recommendation-item"));
+    assert.equal(await page.locator("#second-slot .second-item").count(), 1, "gray move is shown at the 1.00-pawn boundary");
+    assert.equal(await page.locator("#creative-slot .recommendation-item").count(), 1, "purple move is shown at the 1.00-pawn boundary");
+    await context.close();
+  }
+
   // The app always starts a local depth-ten search and ignores the legacy Cloud Eval preference.
   {
     const { context, page, cloudRequests } = await openPage();
@@ -294,14 +323,44 @@ try {
     await page.locator('.editor-board [data-square="e4"]').click();
     await page.waitForTimeout(350);
     assert.equal(requests.length, requestCount, "editor draft positions are never queried in Cloud Eval");
-    const expectedAppliedFen = await page.locator("#editor-fen").inputValue();
+    assert.equal(await page.locator("#editor-fen, [data-action='load-fen'], [data-action='copy-fen']").count(), 0,
+      "the Board Editor contains no FEN import/copy controls");
     const searchesBeforeApply = await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length);
     await page.getByRole("button", { name: "Применить позицию и открыть анализ" }).click();
     await page.waitForFunction((count) => window.__fakeStockfish.workers.at(-1).go.length > count, searchesBeforeApply);
     assert.equal(requests.length, requestCount, "applying a position still sends no Cloud request");
-    assert.ok(expectedAppliedFen, "the position is applied locally");
+    assert.equal(await page.locator('.board-column .square[data-square="e4"] .piece').count(), 1,
+      "the edited e4 pawn is applied to the analysis board");
     assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.at(-1)), "go depth 10");
     await page.screenshot({ path: resolve(screenshots, "quick-editor-desktop.png"), fullPage: true });
+    await context.close();
+  }
+
+  // The Android window fits system bars; this mobile viewport simulates the
+  // resulting content area and verifies the sticky editor controls remain hit-testable.
+  {
+    const { context, page } = await openPage({ width: 320, height: 700 }, { cloud: false, touch: true });
+    await page.getByRole("button", { name: "Создать позицию" }).click();
+    await page.getByRole("dialog").waitFor();
+    await page.addStyleTag({ content: ".editor-screen{top:28px!important;height:calc(100dvh - 28px)!important}" });
+    const screen = page.locator(".editor-screen");
+    await screen.evaluate((node) => { node.scrollTop = node.scrollHeight; });
+    await screen.evaluate((node) => { node.scrollTop = 0; });
+    for (const selector of [".editor-topbar [aria-label='Назад']", ".editor-topbar .editor-apply-top"]) {
+      const hit = await page.locator(selector).evaluate((node) => {
+        const rect = node.getBoundingClientRect();
+        const target = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+        return { visible: rect.top >= 28 && rect.bottom <= innerHeight, receivesPointer: Boolean(target && node.contains(target)) };
+      });
+      assert.equal(hit.visible, true, selector + " remains below the simulated system inset");
+      assert.equal(hit.receivesPointer, true, selector + " is the element hit by a tap");
+    }
+    await page.locator(".editor-topbar [aria-label='Назад']").click();
+    assert.equal(await page.getByRole("dialog").count(), 0, "Back closes the editor");
+    await page.getByRole("button", { name: "Создать позицию" }).click();
+    await page.getByRole("dialog").waitFor();
+    await page.getByRole("button", { name: "Анализировать" }).click();
+    assert.equal(await page.getByRole("dialog").count(), 0, "Analyze applies the editor position");
     await context.close();
   }
 

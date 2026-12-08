@@ -5,7 +5,6 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.Window;
-import android.view.WindowInsets;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -32,8 +31,10 @@ public final class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         Window window = getWindow();
+        // Let Android lay out the WebView inside the available content area.
+        // CSS safe-area insets remain for iOS/PWA; Android system bars are handled here.
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-            window.setDecorFitsSystemWindows(false);
+            window.setDecorFitsSystemWindows(true);
         }
         window.setStatusBarColor(Color.rgb(16, 19, 17));
         window.setNavigationBarColor(Color.rgb(16, 19, 17));
@@ -48,16 +49,8 @@ public final class MainActivity extends Activity {
     private void createWebView() {
         WebView view = new WebView(this);
         webView = view;
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-            view.setOnApplyWindowInsetsListener((target, insets) -> {
-                android.graphics.Insets systemBars = insets.getInsets(
-                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-                target.setPadding(systemBars.left, systemBars.top, systemBars.right, systemBars.bottom);
-                return insets;
-            });
-        }
         WebSettings settings = view.getSettings();
-        settings.setUserAgentString(settings.getUserAgentString() + " repsachess/0.2.20" +
+        settings.setUserAgentString(settings.getUserAgentString() + " repsachess/0.2.21" +
                 " (+https://github.com/repsaaa/repsachess-tal-style)");
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);

@@ -5,9 +5,11 @@ import {
   canonicalPositionId,
   evaluationBarFill,
   evaluationBarAnchor,
+  isOrderedMultiPvPrefix,
   evaluationSafetyLimit,
   evaluationLoss,
   formatEvaluation,
+  formatSideToMoveEvaluation,
   formatEvaluationDelta,
   groupMoveHistory,
   getPositionOutcome,
@@ -60,6 +62,9 @@ test("formats centipawn and mate evaluations from the side-to-move perspective",
   assert.equal(formatEvaluation({ mate: -4 }), "−M4");
   assert.equal(formatEvaluation({ cp: 82 }, "b"), "−0.82");
   assert.equal(formatEvaluation({ cp: -82 }, "b"), "+0.82", "all displayed scores resolve to White's perspective");
+  assert.equal(formatEvaluation({ cp: 700 }), "+7.00", "raw UCI score can be shown as the side-to-move candidate score");
+  assert.equal(formatEvaluation({ cp: 700 }, "b"), "−7.00", "the same black-to-move score converts to White's evaluation on the bar");
+  assert.equal(formatSideToMoveEvaluation({ cp: 700 }), "+7.00", "recommendation score is shown for the side that can play the move");
   assert.equal(formatEvaluation({ mate: 3 }, "b"), "−M3");
   assert.equal(formatEvaluation({ mate: -4 }, "b"), "M4");
   assert.equal(formatEvaluation({ cp: null, mate: null }), "—");
@@ -80,6 +85,36 @@ test("evaluation scale uses WDL only, handles side to move and stays neutral whe
     "mate text does not fabricate a probability if WDL was not supplied");
   assert.equal(evaluationBarAnchor(true), "top", "flipping only changes the visual anchor");
   assert.equal(evaluationBarAnchor(false), "bottom");
+});
+
+test("black-to-move candidate text and evaluation bar use their declared perspectives", () => {
+  const game = new Chess(startFen);
+  game.move("e4");
+  assert.equal(game.turn(), "b");
+  const candidate = { cp: 700, mate: null, wdl: [700, 200, 100] };
+  assert.equal(formatSideToMoveEvaluation(candidate), "+7.00", "the candidate score describes Black's available move");
+  assert.equal(formatEvaluation(candidate, game.turn()), "−7.00", "the numeric position score remains White-centric");
+  assert.ok(Math.abs(evaluationBarFill(candidate, game.turn()) - 22.4) < 1e-9,
+    "the white expected-result fill is consistent with the numeric white score");
+  assert.equal(evaluationBarAnchor(true), "top", "board rotation changes only the white region's display anchor");
+});
+
+test("UCI MultiPV rank order uses side-to-move scores, mate distance, and WDL only when comparable", () => {
+  assert.equal(isOrderedMultiPvPrefix([{ cp: 25 }, { cp: 18 }]), true);
+  assert.equal(isOrderedMultiPvPrefix([{ cp: 18 }, { cp: 25 }]), false,
+    "UCI score comparison is not inverted for black-to-move positions");
+  assert.equal(isOrderedMultiPvPrefix([{ mate: 3, cp: null }, { mate: 5, cp: null }]), true,
+    "a shorter forced win ranks first");
+  assert.equal(isOrderedMultiPvPrefix([{ mate: -5, cp: null }, { mate: -3, cp: null }]), true,
+    "a longer forced-loss defense ranks first");
+  assert.equal(isOrderedMultiPvPrefix([{ mate: 3, cp: null }, { cp: 15, mate: null }]), true,
+    "mixed score types without WDL are retained in engine order");
+  assert.equal(isOrderedMultiPvPrefix([
+    { mate: 3, cp: null, wdl: [100, 100, 800] },
+    { cp: 15, mate: null, wdl: [900, 50, 50] }
+  ]), false, "WDL rejects a clear inversion across mate and centipawn rows");
+  assert.equal(isOrderedMultiPvPrefix([{ cp: 20, wdl: null }, { cp: null, mate: 2, wdl: null }]), true,
+    "absence of WDL alone does not discard a valid rank");
 });
 
 test("mate evaluations never become centipawn loss and display the actual mate transition", () => {
@@ -112,6 +147,8 @@ test("accepts only contiguous legal MultiPV prefixes for provisional display", (
   assert.equal(isValidMultiPvPrefix(lines.slice(0, 1), 10, canonicalPositionId(startFen), startFen), true);
   assert.equal(isValidMultiPvPrefix(lines.slice(0, 2), 10, canonicalPositionId(startFen), startFen), true);
   assert.equal(isValidMultiPvPrefix(lines.slice(0, 3), 10, canonicalPositionId(startFen), startFen), true);
+  assert.equal(isValidMultiPvPrefix(lines.slice(0, 3).map((line, index) => ({ ...line, snapshotGeneration: index === 0 ? 7 : undefined })), 10, canonicalPositionId(startFen), startFen), false,
+    "tagged and untagged PV rows cannot be combined into one snapshot");
   assert.equal(isValidMultiPvPrefix([lines[0], { ...lines[2], multipv: 3 }], 10, canonicalPositionId(startFen), startFen), false,
     "a rank gap is never treated as a complete provisional prefix");
   assert.equal(isValidMultiPvPrefix(lines.slice(0, 3).map((line, index) => index === 1 ? { ...line, depth: 4 } : line), 10,
@@ -164,18 +201,23 @@ test("a forced loss cannot pass mixed-score safety using deceptively close WDL",
   ), false);
 });
 
-test("configured centipawn loss limit is honored in near-equal positions", () => {
+test("configured centipawn loss limit supports up to one pawn in near-equal positions", () => {
   const best = { cp: 80, mate: null };
   const creative = { cp: 30, mate: null };
   assert.equal(evaluationSafetyLimit(best, 50), 50);
-  assert.equal(evaluationSafetyLimit(best, 60), 50);
+  assert.equal(evaluationSafetyLimit(best, 100), 100);
+  assert.equal(evaluationSafetyLimit(best, 140), 100, "the configurable safety limit caps at 1.00 pawn");
   assert.equal(isCandidateSafe(best, creative, 50), true);
-  assert.equal(isCandidateSafe(best, { cp: 30, mate: null }, 60), true, "exactly 50 cp remains inside the hard cap");
+  assert.equal(isCandidateSafe(best, { cp: 30, mate: null }, 60), true, "exactly 50 cp remains inside the configured limit");
   assert.equal(formatEvaluationDelta(best, { cp: 30, mate: null }), "−0.50");
-  assert.equal(isCandidateSafe(best, { cp: 29, mate: null }, 60), false, "a configured limit cannot exceed the hard 50 cp cap");
+  assert.equal(isCandidateSafe(best, { cp: 19, mate: null }, 60), false, "the configured limit is still enforced");
   assert.equal(isCandidateSafe(best, { cp: 29, mate: null }, 50), false);
   assert.equal(evaluationSafetyLimit({ cp: 150, mate: null }, 50), 50);
   assert.equal(isCandidateSafe({ cp: 150, mate: null }, { cp: 100, mate: null }, 50), true);
+  assert.equal(isCandidateSafe({ cp: 150, mate: null }, { cp: 50, mate: null }, 100), true,
+    "a full 1.00-pawn gap is allowed by the revised creative/second-move limit");
+  assert.equal(isCandidateSafe({ cp: 150, mate: null }, { cp: 49, mate: null }, 100), false,
+    "a gap greater than 1.00 pawn remains unsafe");
 });
 
 test("WDL reduces the safety allowance when both lines have probabilities", () => {
@@ -293,11 +335,11 @@ test("chooses the lowest-ranked safe quiet Stockfish alternative from #3 onward"
   const selected = selectStockfishAlternative(lines, {
     expectedPvs: 4, positionId: canonicalPositionId(startFen), fen: startFen
   });
-  assert.equal(selected.uci, "g1f3");
-  assert.equal(selected.multipv, 3);
-  assert.equal(selected.loss, 22);
-  assert.equal(selected.cp, lines[2].cp);
-  assert.equal(selected.pv, lines[2].pv);
+  assert.equal(selected.uci, "c2c4");
+  assert.equal(selected.multipv, 4);
+  assert.equal(selected.loss, 70);
+  assert.equal(selected.cp, lines[3].cp);
+  assert.equal(selected.pv, lines[3].pv);
 });
 
 test("selects the most unusual safe candidate in the investigated range, without exceeding safety", () => {
@@ -321,7 +363,7 @@ test("selects the most unusual safe candidate in the investigated range, without
   assert.equal(selected.multipv, 8);
 
   const unsafeLast = lines.slice(0, 5).map((line, index) => ({
-    ...line, multipv: index + 1, cp: [40, 35, 30, 25, -20][index]
+    ...line, multipv: index + 1, cp: [40, 35, 30, 25, -61][index]
   }));
   assert.equal(selectStockfishAlternative(unsafeLast, {
     expectedPvs: 5, positionId: canonicalPositionId(startFen), fen: startFen
@@ -345,7 +387,7 @@ test("mate-ranked alternatives keep mate data and never receive a fabricated cp 
 });
 
 test("rejects unsafe lower ranked candidates regardless of tactical or sacrifice motifs", () => {
-  const lines = completedLines(40, [60, 55, -10, -20]);
+  const lines = completedLines(40, [60, 55, -45, -50]);
   assert.equal(selectStockfishAlternative(lines, { expectedPvs: 4, fen: startFen }), null);
 });
 
