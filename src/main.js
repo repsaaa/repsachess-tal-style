@@ -91,7 +91,9 @@ let state = {
   fenImportError: "",
   editor: null,
   pendingPromotion: null,
-  menuOpen: false
+  menuOpen: false,
+  updateStatus: "idle",
+  updateVersion: null
 };
 
 function escapeHtml(value) {
@@ -811,13 +813,18 @@ function render() {
   const evalText = result ? formatWhitePerspectiveEvaluation(result.best, currentGame().turn()) : "—";
   const path = currentPath();
   const branches = state.current.children;
+  const updateLabel = state.updateStatus === "checking" ? "Проверяем…" :
+    state.updateStatus === "current" ? "Актуально" :
+    state.updateStatus === "available" && state.updateVersion ? "Обновить " + state.updateVersion :
+      state.updateStatus === "unavailable" ? "Повторить" : "Обновить";
 
   const previousBoard = rootElement.querySelector(".board-grid");
   rootElement.innerHTML = [
     '<main class="app-shell">',
     '<header class="topbar"><a class="brand" href="' + APP_BASE_PATH + '" aria-label="repsachess — главная"><span class="brand-mark">r</span><span class="brand-word">repsachess</span><span class="brand-sub">АНАЛИЗ</span></a>',
     '<div class="top-actions"><span class="online-badge" title="Локальный анализ Stockfish"><span class="status-led"></span>Локально</span>',
-    '<button class="subtle-button header-button" data-action="open-editor">Создать позицию</button>',
+    '<button class="subtle-button header-button header-update-button" data-action="check-app-update" aria-label="Проверить обновления приложения, установлена версия ' + escapeHtml(APP_VERSION) + '" title="Установлена repsachess ' + escapeHtml(APP_VERSION) + '"><span class="header-update-symbol" aria-hidden="true">↻</span><span class="header-update-label">' + escapeHtml(updateLabel) + '</span></button>',
+    '<button class="subtle-button header-button header-create-button" data-action="open-editor" aria-label="Создать позицию"><span class="header-create-symbol" aria-hidden="true">＋</span><span class="header-create-label">Создать позицию</span></button>',
     '<button class="icon-button flip-header" data-action="flip" aria-label="Перевернуть доску" title="Перевернуть доску">⇅</button>',
     '<button class="icon-button" data-action="toggle-menu" aria-label="Меню">⋮</button>',
     (state.menuOpen ? '<div class="menu-popover"><button data-action="open-editor">Редактор позиции</button><button data-action="open-settings">Настройки анализа</button><button data-action="import-fen">Ввести FEN</button><button data-action="reset-board">Начальная позиция</button><button data-action="check-app-update">Проверить обновления</button><button data-action="install-app" class="' + (deferredInstallPrompt ? "" : "hidden") + '">Установить repsachess</button></div>' : ""),
@@ -1771,35 +1778,55 @@ function registerPwa() {
 }
 
 async function checkForAppUpdate() {
+  state.updateStatus = "checking";
+  render();
+  showToast("Проверяем доступную версию repsachess…");
   if (/repsachess\/\d/.test(navigator.userAgent)) {
-    showToast("Проверяем подписанное обновление Android…");
     const update = await inspectAndroidApkUpdate(APP_VERSION);
     if (update.status === "up-to-date") {
+      state.updateStatus = "current";
+      state.updateVersion = update.version;
+      render();
       showToast("Установлена последняя версия repsachess " + update.version + ".");
       return;
     }
     if (update.status === "update-found") {
+      state.updateStatus = "available";
+      state.updateVersion = update.version;
+      render();
       const accepted = window.confirm("Доступна repsachess " + update.version + ". Скачать подписанный APK? После загрузки Android откроет системное подтверждение установки.");
       if (accepted) window.location.assign(update.downloadUrl);
       return;
     }
+    state.updateStatus = "unavailable";
+    render();
     showToast("Не удалось проверить APK. Установленная версия продолжает работать; проверьте подключение и повторите.");
     return;
   }
   if (!("serviceWorker" in navigator) || location.protocol === "file:") {
+    state.updateStatus = "unavailable";
+    render();
     showToast("Автопроверка доступна для браузерной PWA.");
     return;
   }
   const result = await inspectPwaUpdate(navigator.serviceWorker, APP_BASE_PATH, serviceWorkerRegistration);
   if (result.registration) serviceWorkerRegistration = result.registration;
   if (result.status === "unregistered") {
+    state.updateStatus = "unavailable";
+    render();
     showToast("PWA ещё не установила офлайн-кэш. Перезагрузите страницу и повторите проверку.");
   } else if (result.status === "update-found") {
+    state.updateStatus = "available";
+    render();
     reloadAfterServiceWorkerUpdate = Boolean(navigator.serviceWorker.controller);
     showToast("Обновление найдено. После загрузки файлов версия откроется автоматически.");
   } else if (result.status === "up-to-date") {
+    state.updateStatus = "current";
+    render();
     showToast("Установлена последняя браузерная версия.");
   } else {
+    state.updateStatus = "unavailable";
+    render();
     showToast("Не удалось проверить обновление. Проверьте подключение и повторите попытку.");
   }
 }

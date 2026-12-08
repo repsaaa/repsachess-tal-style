@@ -1,6 +1,6 @@
 {
   "name": "repsachess",
-  "version": "0.2.23",
+  "version": "0.2.24",
   "private": true,
   "description": "Offline Stockfish chess analysis with a safe ranked-alternative indicator",
   "main": "electron/main.cjs",

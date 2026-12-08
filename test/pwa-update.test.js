@@ -36,31 +36,31 @@ test("Android update check offers only a newer signed APK from the exact project
     assert.equal(options.method, "GET");
     return { ok: true, async json() { return release; } };
   });
-  const apkUrl = "https://github.com/repsaaa/repsachess-tal-style/releases/download/v0.2.23/repsachess-android.apk";
-  const found = await check({ tag_name: "v0.2.23", draft: false, prerelease: false,
+  const apkUrl = "https://github.com/repsaaa/repsachess-tal-style/releases/download/v0.2.24/repsachess-android.apk";
+  const found = await check({ tag_name: "v0.2.24", draft: false, prerelease: false,
     assets: [{ name: "repsachess-android.apk", browser_download_url: apkUrl }] });
   assert.equal(url, "https://api.github.com/repos/repsaaa/repsachess-tal-style/releases/latest");
-  assert.deepEqual(found, { status: "update-found", version: "v0.2.23", downloadUrl: apkUrl });
+  assert.deepEqual(found, { status: "update-found", version: "v0.2.24", downloadUrl: apkUrl });
 });
 
 test("Android update check handles current, malformed, missing APK, draft and offline releases", async () => {
   const response = (release) => async () => ({ ok: true, async json() { return release; } });
-  assert.equal((await inspectAndroidApkUpdate("0.2.23", response({ tag_name: "v0.2.23", assets: [] }))).status, "up-to-date");
-  assert.equal((await inspectAndroidApkUpdate("0.2.22", response({ tag_name: "v0.2.23", assets: [] }))).status, "unavailable");
-  assert.equal((await inspectAndroidApkUpdate("0.2.22", response({ tag_name: "v0.2.23", draft: true, assets: [] }))).status, "unavailable");
-  assert.equal((await inspectAndroidApkUpdate("0.2.22", response({ tag_name: "nightly", assets: [] }))).status, "unavailable");
-  assert.equal((await inspectAndroidApkUpdate("0.2.22", response({ tag_name: "v0.2.23", assets: [
+  assert.equal((await inspectAndroidApkUpdate("0.2.24", response({ tag_name: "v0.2.24", assets: [] }))).status, "up-to-date");
+  assert.equal((await inspectAndroidApkUpdate("0.2.23", response({ tag_name: "v0.2.24", assets: [] }))).status, "unavailable");
+  assert.equal((await inspectAndroidApkUpdate("0.2.23", response({ tag_name: "v0.2.24", draft: true, assets: [] }))).status, "unavailable");
+  assert.equal((await inspectAndroidApkUpdate("0.2.23", response({ tag_name: "nightly", assets: [] }))).status, "unavailable");
+  assert.equal((await inspectAndroidApkUpdate("0.2.23", response({ tag_name: "v0.2.24", assets: [
     { name: "repsachess-android.apk", browser_download_url: "https://evil.example/repsachess-android.apk" }
   ] }))).status, "unavailable");
-  assert.equal((await inspectAndroidApkUpdate("0.2.22", response({ tag_name: "v0.2.23", assets: [
-    { name: "repsachess-android.apk", browser_download_url: "https://github.com/repsaaa/repsachess-tal-style/releases/download/v0.2.22/repsachess-android.apk" }
+  assert.equal((await inspectAndroidApkUpdate("0.2.23", response({ tag_name: "v0.2.24", assets: [
+    { name: "repsachess-android.apk", browser_download_url: "https://github.com/repsaaa/repsachess-tal-style/releases/download/v0.2.23/repsachess-android.apk" }
   ] }))).status, "unavailable");
-  assert.equal((await inspectAndroidApkUpdate("0.2.22", async () => { throw new Error("offline"); })).status, "unavailable");
+  assert.equal((await inspectAndroidApkUpdate("0.2.23", async () => { throw new Error("offline"); })).status, "unavailable");
 });
 
 test("Android release metadata lookup aborts a stalled request after its independent timeout", async () => {
   let observedSignal;
-  const result = await inspectAndroidApkUpdate("0.2.22", (_url, options) => {
+  const result = await inspectAndroidApkUpdate("0.2.23", (_url, options) => {
     observedSignal = options.signal;
     return new Promise((_resolve, reject) => {
       options.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });

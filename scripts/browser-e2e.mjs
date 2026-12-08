@@ -54,10 +54,18 @@ const installFakeWorker = () => {
   window.Worker = FakeWorker;
 };
 
-async function openPage(viewport = { width: 390, height: 844 }, { cloud, touch = false, cloudResponse, localSearch = true, hardTimeoutTest = false } = {}) {
-  const context = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch, serviceWorkers: "block" });
+async function openPage(viewport = { width: 390, height: 844 }, { cloud, touch = false, cloudResponse, localSearch = true, hardTimeoutTest = false, android = false, latestRelease } = {}) {
+  const context = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch, serviceWorkers: "block",
+    ...(android ? { userAgent: "Mozilla/5.0 (Linux; Android 15; Mobile) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36 repsachess/0.2.23" } : {}) });
   const page = await context.newPage();
   const cloudRequests = [];
+  const updateRequests = [];
+  await context.route("https://api.github.com/repos/repsaaa/repsachess-tal-style/releases/latest", async (route) => {
+    updateRequests.push({ url: route.request().url(), method: route.request().method() });
+    await route.fulfill({ status: 200, headers: { "Access-Control-Allow-Origin": "*", "Content-Type": "application/json" },
+      body: JSON.stringify(latestRelease || { tag_name: "v0.2.25", draft: false, prerelease: false,
+        assets: [{ name: "repsachess-android.apk", browser_download_url: "https://github.com/repsaaa/repsachess-tal-style/releases/download/v0.2.25/repsachess-android.apk" }] }) });
+  });
   await context.route("https://lichess.org/api/cloud-eval**", async (route) => {
     const url = new URL(route.request().url());
     cloudRequests.push(url.href);
@@ -88,7 +96,7 @@ async function openPage(viewport = { width: 390, height: 844 }, { cloud, touch =
   await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
   await page.waitForFunction(() => window.__fakeStockfish?.workers.length > 0 && document.querySelector("#eval-state"), null, { timeout: 10000 });
   if (localSearch) await page.waitForFunction(() => window.__fakeStockfish.workers.some((worker) => worker.go.length), null, { timeout: 10000 });
-  return { context, page, cloudRequests };
+  return { context, page, cloudRequests, updateRequests };
 }
 
 try {
@@ -434,6 +442,42 @@ try {
     await context.close();
   }
 
+  // The update action is always visible in the top bar and does not restart chess analysis.
+  {
+    const { context, page, updateRequests } = await openPage({ width: 1365, height: 768 }, { cloud: false });
+    const updateButton = page.locator(".header-update-button");
+    await updateButton.waitFor({ state: "visible" });
+    assert.match(await updateButton.getAttribute("aria-label"), /установлена версия 0\.2\.24/i);
+    assert.equal((await updateButton.innerText()).trim(), "Обновить");
+    const searchesBefore = await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length);
+    await updateButton.click();
+    await page.waitForFunction(() => document.querySelector("#toast")?.classList.contains("visible"));
+    const searchesAfter = await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length);
+    assert.equal(searchesAfter, searchesBefore, "checking app updates leaves the Stockfish search alone");
+    assert.equal(updateRequests.length, 0, "PWA update check uses Service Worker and does not call Android release API");
+    await context.close();
+  }
+
+  // Android offers the newest signed release from the top-bar button without touching the current search.
+  {
+    const { context, page, updateRequests } = await openPage({ width: 390, height: 844 }, { cloud: false, android: true });
+    let updatePrompt = "";
+    page.on("dialog", async (dialog) => { updatePrompt = dialog.message(); await dialog.dismiss(); });
+    const updateButton = page.locator(".header-update-button");
+    assert.ok(await updateButton.isVisible(), "Android update button is visible in the top bar");
+    assert.equal(updateRequests.length, 0, "Android release metadata is not fetched before the user taps");
+    const searchesBefore = await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length);
+    await updateButton.click();
+    await page.waitForFunction(() => document.querySelector(".header-update-button")?.textContent.includes("v0.2.25"));
+    await page.waitForFunction(() => window.__fakeStockfish.workers.at(-1).go.length > 0);
+    assert.equal(updateRequests.length, 1, "one tap performs exactly one current-release request");
+    assert.equal(updateRequests[0].method, "GET");
+    assert.match(updatePrompt, /v0\.2\.25/, "the prompt names the newest release");
+    const searchesAfter = await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length);
+    assert.equal(searchesAfter, searchesBefore, "Android update lookup does not restart the engine");
+    await context.close();
+  }
+
   for (const viewport of [{ width: 320, height: 700 }, { width: 390, height: 844 }, { width: 844, height: 390 }, { width: 1366, height: 768 }, { width: 1920, height: 1080 }]) {
     const { context, page } = await openPage(viewport, { cloud: false });
     const geometry = await page.evaluate(() => {
@@ -442,9 +486,14 @@ try {
     });
     assert.ok(Math.abs(geometry.board[0] - geometry.board[1]) <= 1, "square board at " + viewport.width + "px");
     assert.ok(geometry.scrollWidth <= geometry.viewportWidth, "no horizontal overflow at " + viewport.width + "px");
+    assert.ok(await page.locator(".header-update-button").isVisible(), "update button stays reachable at " + viewport.width + "px");
+    if (viewport.width <= 820) {
+      const updateWidth = await page.locator(".header-update-button").evaluate((node) => node.getBoundingClientRect().width);
+      assert.ok(updateWidth >= 44, "mobile update target is at least 44px at " + viewport.width + "px");
+    }
     await context.close();
   }
-  console.log("Browser E2E passed: Cloud disabled, sequential PV arrows, coherent depth transitions, hard stalled-Worker deadline, depth-ten freeze, fallback, stale-FEN cancellation, editor privacy, and responsive layouts.");
+  console.log("Browser E2E passed: top-bar PWA/Android update actions, no update fetch on position analysis, no engine restart, Cloud disabled, coherent arrows/depths, hard Worker deadline, editor privacy, and responsive layouts.");
 } finally {
   await browser.close();
   await server.close();
