@@ -2,6 +2,7 @@ import { defineConfig } from "vite";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import packageJson from "./package.json" with { type: "json" };
 
 function injectPrecacheAssets() {
   return {
@@ -24,6 +25,7 @@ function injectPrecacheAssets() {
 }
 
 export default defineConfig({
+  define: { __APP_VERSION__: JSON.stringify(packageJson.version) },
   plugins: [injectPrecacheAssets()],
   base: process.env.REPSACHESS_BASE_PATH || "/",
   build: {

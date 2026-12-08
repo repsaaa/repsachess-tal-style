@@ -4,7 +4,7 @@ import {
   canonicalPositionId,
   evaluationBarFill,
   evaluationBarAnchor,
-  formatEvaluation,
+  formatWhitePerspectiveEvaluation,
   formatSideToMoveEvaluation,
   groupMoveHistory,
   getPositionOutcome,
@@ -21,7 +21,7 @@ import {
 import { UciEngine } from "./uciEngine.js";
 import { AnalysisController, retainStrongerSnapshot, resolveSearchTimeoutResult } from "./analysisController.js";
 import { cloudResultAsMultiPvSnapshot, LichessCloudEvalClient } from "./lichessCloudEval.js";
-import { inspectPwaUpdate } from "./pwaUpdates.js";
+import { inspectAndroidApkUpdate, inspectPwaUpdate } from "./pwaUpdates.js";
 import { eraseEditorPiece, moveEditorPiece, placeEditorPiece, rememberEditorChange, restoreEditorHistory, setEditorTurn } from "./editor.js";
 import "./style.css";
 
@@ -34,6 +34,7 @@ if (window.top !== window.self) {
 }
 const fullEngineUrl = APP_BASE_PATH + "engine/full/stockfish-19-single.js";
 const ANALYSIS_TARGET_DEPTH = 10;
+const APP_VERSION = __APP_VERSION__;
 const engine = new UciEngine(fullEngineUrl);
 const lichessCloudEval = new LichessCloudEvalClient();
 const startupMarks = new Set();
@@ -291,7 +292,7 @@ function arrowSvgContent() {
       '<line class="move-arrow ' + className + '" x1="' + (point.x1 + dx / length * trimStart + ox) +
       '" y1="' + (point.y1 + dy / length * trimStart + oy) +
       '" x2="' + (point.x2 - dx / length * trimEnd + ox) +
-      '" y2="' + (point.y2 - dy / length * trimEnd + oy) + '" marker-end="url(#' + marker + ')" />'
+      '" y2="' + (point.y2 - dy / length * trimEnd + oy) + '" data-uci="' + escapeHtml(candidate.uci) + '" marker-end="url(#' + marker + ')" />'
     );
   };
   const best = result?.best;
@@ -449,7 +450,7 @@ function secondRecommendationMarkup() {
   const second = visibleSecondCandidate(result);
   if (!second?.uci) return "";
   const continuation = principalVariationText(second);
-  return '<div class="recommendation-item second-item"><span class="recommendation-label"><span class="legend-dot gray-dot"></span>Второй ход</span>' +
+  return '<div class="recommendation-item second-item" data-uci="' + escapeHtml(second.uci) + '"><span class="recommendation-label"><span class="legend-dot gray-dot"></span>Второй ход</span>' +
     '<strong class="recommendation-move">' + escapeHtml(moveSan(analysisFen(), second.uci)) + "</strong>" +
     '<span class="recommendation-eval">' + escapeHtml(formatSideToMoveEvaluation(second)) + ' · сторона хода · ' + evaluationSourceLabel(result) + "</span>" +
     (continuation ? '<span class="recommendation-line" aria-label="Линия второго хода">' + escapeHtml(continuation) + "</span>" : "") + "</div>";
@@ -464,7 +465,7 @@ function creativeRecommendationMarkup() {
   }
   const move = moveSan(analysisFen(), candidate.uci);
   const continuation = principalVariationText(candidate);
-  return '<div class="recommendation-item creative-item"><span class="recommendation-label"><span class="legend-dot violet-dot"></span>' +
+  return '<div class="recommendation-item creative-item" data-uci="' + escapeHtml(candidate.uci) + '"><span class="recommendation-label"><span class="legend-dot violet-dot"></span>' +
     "Творческий ход</span>" +
     '<strong class="recommendation-move">' + escapeHtml(move) + "</strong>" +
     '<span class="recommendation-eval">' + escapeHtml(formatSideToMoveEvaluation(candidate)) +
@@ -486,7 +487,7 @@ function editorAnalysisMarkup() {
   return '<section class="editor-analysis-card recommendation-card" aria-label="Рекомендации текущей позиции">' +
     '<div class="panel-heading"><h2>Подсказки позиции</h2><span class="eval-state">' +
     (result ? evaluationBarHasWdl(result.best, turn) ? "Шкала WDL" : "Шкала нейтральная · WDL нет" : "Ожидаем расчёт") + "</span></div>" +
-    '<div class="recommendation-item best-item"><span class="recommendation-label"><span class="legend-dot blue-dot"></span>Лучший ход</span>' +
+    '<div class="recommendation-item best-item" data-uci="' + escapeHtml(result?.best?.uci || "") + '"><span class="recommendation-label"><span class="legend-dot blue-dot"></span>Лучший ход</span>' +
     '<strong class="recommendation-move" id="editor-best-move">' + escapeHtml(result?.best?.uci ? moveSan(analysisFen(), result.best.uci) : "—") + "</strong>" +
     '<span class="recommendation-eval" id="editor-best-eval">' + escapeHtml(formatSideToMoveEvaluation(result?.best)) + ' · сторона хода · ' + evaluationSourceLabel(result) + "</span>" +
     '<span class="recommendation-line" id="editor-best-line">' + escapeHtml(principalVariationText(result?.best)) + "</span></div>" +
@@ -570,7 +571,7 @@ function renderEngineViews() {
   let game;
   try { game = new Chess(analysisFen()); } catch { game = currentGame(); }
   const evaluation = rootElement.querySelector("#eval-value");
-  if (evaluation) evaluation.textContent = result ? formatEvaluation(result.best, game.turn()) : "—";
+  if (evaluation) evaluation.textContent = result ? formatWhitePerspectiveEvaluation(result.best, game.turn()) : "—";
   const fill = rootElement.querySelector(".eval-white-fill");
   if (fill) {
     fill.style.height = (result ? scoreToHeight(result.best) : 50) + "%";
@@ -586,7 +587,7 @@ function renderEngineViews() {
     const provisionalPrefix = result?.complete === false ? "Предварительно · " : "";
     evalBar.setAttribute("aria-label", !result ? "Ожидаем оценку" : provisionalPrefix + (hasWdl
       ? "шкала ожидаемого результата · WDL " + source
-      : "WDL недоступен · шкала нейтральная; числовая оценка " + formatEvaluation(result.best, game.turn())));
+      : "WDL недоступен · шкала нейтральная; числовая оценка " + formatWhitePerspectiveEvaluation(result.best, game.turn())));
     evalBar.title = !result ? "Ожидаем оценку" : hasWdl
       ? "Ожидаемый результат по WDL · " + source
       : "WDL не передан; шкала нейтральная. Числовая оценка остаётся оценкой " + source;
@@ -613,12 +614,14 @@ function renderEngineViews() {
 
   const bestMove = rootElement.querySelector("#best-move");
   if (bestMove) bestMove.textContent = result?.best?.uci ? moveSan(analysisFen(), result.best.uci) : "—";
+  rootElement.querySelector(".analysis-column .best-item")?.setAttribute("data-uci", result?.best?.uci || "");
   const bestEval = rootElement.querySelector("#best-eval");
   if (bestEval) bestEval.textContent = (result ? formatSideToMoveEvaluation(result.best) : "—") + " · сторона хода · " + evaluationSourceLabel(result);
   const bestLine = rootElement.querySelector("#best-line");
   if (bestLine) bestLine.textContent = principalVariationText(result?.best);
   const editorBestMove = rootElement.querySelector("#editor-best-move");
   if (editorBestMove) editorBestMove.textContent = result?.best?.uci ? moveSan(analysisFen(), result.best.uci) : "—";
+  rootElement.querySelector(".editor-analysis-card .best-item")?.setAttribute("data-uci", result?.best?.uci || "");
   const editorBestEval = rootElement.querySelector("#editor-best-eval");
   if (editorBestEval) editorBestEval.textContent = (result ? formatSideToMoveEvaluation(result.best) : "—") + " · сторона хода · " + evaluationSourceLabel(result);
   const editorBestLine = rootElement.querySelector("#editor-best-line");
@@ -805,7 +808,7 @@ function render() {
   const height = result ? scoreToHeight(result.best) : 50;
   const sideToMove = game.turn();
   const hasWdl = Boolean(result && evaluationBarHasWdl(result.best, sideToMove));
-  const evalText = result ? formatEvaluation(result.best, currentGame().turn()) : "—";
+  const evalText = result ? formatWhitePerspectiveEvaluation(result.best, currentGame().turn()) : "—";
   const path = currentPath();
   const branches = state.current.children;
 
@@ -835,7 +838,7 @@ function render() {
       (state.analysisPaused ? "Продолжить" : "Остановить анализ") + '</button>'), '</div>',
     "</div>",
     '<aside class="analysis-column"><section class="recommendation-card"><div class="panel-heading"><div><p class="eyebrow">РЕКОМЕНДАЦИИ</p><h2>Подсказки</h2></div><button class="icon-button compact" data-action="open-settings" title="Настройки">⚙</button></div>',
-    '<div class="recommendation-item best-item"><span class="recommendation-label"><span class="legend-dot blue-dot"></span>Лучший ход</span>',
+    '<div class="recommendation-item best-item" data-uci="' + escapeHtml(state.best?.uci || "") + '"><span class="recommendation-label"><span class="legend-dot blue-dot"></span>Лучший ход</span>',
     '<strong class="recommendation-move" id="best-move">' + escapeHtml(state.best ? moveSan(currentFen(), state.best.uci) : "—") + '</strong>',
     '<span class="recommendation-eval" id="best-eval">' + escapeHtml(formatSideToMoveEvaluation(state.best)) + ' · сторона хода · ' + evaluationSourceLabel(result) + "</span>" + bestContinuationMarkup(result) + "</div>",
     '<div id="engine-wait-slot">' + engineWaitingMarkup() + "</div>",
@@ -1768,12 +1771,23 @@ function registerPwa() {
 }
 
 async function checkForAppUpdate() {
-  if (!("serviceWorker" in navigator) || location.protocol === "file:") {
-    showToast("Автопроверка доступна для браузерной PWA.");
+  if (/repsachess\/\d/.test(navigator.userAgent)) {
+    showToast("Проверяем подписанное обновление Android…");
+    const update = await inspectAndroidApkUpdate(APP_VERSION);
+    if (update.status === "up-to-date") {
+      showToast("Установлена последняя версия repsachess " + update.version + ".");
+      return;
+    }
+    if (update.status === "update-found") {
+      const accepted = window.confirm("Доступна repsachess " + update.version + ". Скачать подписанный APK? После загрузки Android откроет системное подтверждение установки.");
+      if (accepted) window.location.assign(update.downloadUrl);
+      return;
+    }
+    showToast("Не удалось проверить APK. Установленная версия продолжает работать; проверьте подключение и повторите.");
     return;
   }
-  if (/repsachess\/\d/.test(navigator.userAgent)) {
-    showToast("Для Android APK установите новую подписанную версию. Эта проверка обновляет только браузерную PWA.");
+  if (!("serviceWorker" in navigator) || location.protocol === "file:") {
+    showToast("Автопроверка доступна для браузерной PWA.");
     return;
   }
   const result = await inspectPwaUpdate(navigator.serviceWorker, APP_BASE_PATH, serviceWorkerRegistration);

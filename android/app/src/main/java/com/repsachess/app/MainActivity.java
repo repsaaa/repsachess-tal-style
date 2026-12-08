@@ -1,6 +1,7 @@
 package com.repsachess.app;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
@@ -8,6 +9,8 @@ import android.view.Window;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
+import android.webkit.JsResult;
+import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -50,7 +53,7 @@ public final class MainActivity extends Activity {
         WebView view = new WebView(this);
         webView = view;
         WebSettings settings = view.getSettings();
-        settings.setUserAgentString(settings.getUserAgentString() + " repsachess/0.2.22" +
+        settings.setUserAgentString(settings.getUserAgentString() + " repsachess/0.2.23" +
                 " (+https://github.com/repsaaa/repsachess-tal-style)");
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -72,24 +75,24 @@ public final class MainActivity extends Activity {
         view.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView current, WebResourceRequest request) {
-                return !isAppOrigin(request.getUrl());
+                return handleNavigation(request.getUrl());
             }
 
             @Override
             public boolean shouldOverrideUrlLoading(WebView current, String url) {
-                return !isAppOrigin(Uri.parse(url));
+                return handleNavigation(Uri.parse(url));
             }
 
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView current, WebResourceRequest request) {
                 Uri uri = request.getUrl();
-                if (isLichessCloudEval(uri, request.getMethod())) return null;
+                if (isLichessCloudEval(uri, request.getMethod()) || isLatestReleaseApi(uri, request.getMethod())) return null;
                 if (!isAppOrigin(uri)) return forbiddenResponse();
                 String path = uri.getPath();
                 if ("/".equals(path) || "/index.html".equals(path)) {
                     try {
                         Map<String, String> headers = new HashMap<>();
-                        headers.put("Content-Security-Policy", "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' https://lichess.org; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-src 'none'; frame-ancestors 'none'");
+                        headers.put("Content-Security-Policy", "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' https://lichess.org https://api.github.com; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-src 'none'; frame-ancestors 'none'");
                         headers.put("X-Frame-Options", "DENY");
                         headers.put("X-Content-Type-Options", "nosniff");
                         headers.put("Cache-Control", "no-store");
@@ -121,6 +124,23 @@ public final class MainActivity extends Activity {
                 return true;
             }
         });
+        view.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onJsConfirm(WebView current, String url, String message, JsResult result) {
+                if (!isAppOrigin(Uri.parse(url))) {
+                    result.cancel();
+                    return true;
+                }
+                new android.app.AlertDialog.Builder(MainActivity.this)
+                        .setTitle("Обновление repsachess")
+                        .setMessage(message)
+                        .setPositiveButton("Скачать", (dialog, which) -> result.confirm())
+                        .setNegativeButton("Отмена", (dialog, which) -> result.cancel())
+                        .setOnCancelListener(dialog -> result.cancel())
+                        .show();
+                return true;
+            }
+        });
 
         setContentView(view);
         view.loadUrl(APP_URL);
@@ -133,6 +153,30 @@ public final class MainActivity extends Activity {
     private static boolean isLichessCloudEval(Uri uri, String method) {
         return uri != null && "GET".equalsIgnoreCase(method) && "https".equals(uri.getScheme()) &&
                 "lichess.org".equals(uri.getHost()) && uri.getPort() == -1 && "/api/cloud-eval".equals(uri.getPath());
+    }
+
+    private static boolean isLatestReleaseApi(Uri uri, String method) {
+        return uri != null && "GET".equalsIgnoreCase(method) && "https".equals(uri.getScheme()) &&
+                "api.github.com".equals(uri.getHost()) && uri.getPort() == -1 &&
+                "/repos/repsaaa/repsachess-tal-style/releases/latest".equals(uri.getPath());
+    }
+
+    private static boolean isAndroidApkDownload(Uri uri) {
+        return uri != null && "https".equals(uri.getScheme()) && "github.com".equals(uri.getHost()) &&
+                uri.getPort() == -1 && uri.getPath() != null &&
+                uri.getPath().matches("/repsaaa/repsachess-tal-style/releases/download/v[0-9]+\\.[0-9]+\\.[0-9]+/repsachess-android\\.apk");
+    }
+
+    private boolean handleNavigation(Uri uri) {
+        if (isAppOrigin(uri)) return false;
+        if (isAndroidApkDownload(uri)) {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, uri));
+            } catch (android.content.ActivityNotFoundException ignored) {
+                // Keep external navigation blocked if the device has no download handler.
+            }
+        }
+        return true;
     }
 
     private static WebResourceResponse forbiddenResponse() {

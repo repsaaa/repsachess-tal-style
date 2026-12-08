@@ -4,13 +4,14 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 const androidMain = await readFile(new URL("../android/app/src/main/java/com/repsachess/app/MainActivity.java", import.meta.url), "utf8");
+const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
 const androidBuild = await readFile(new URL("../android/app/build.gradle", import.meta.url), "utf8");
 const androidCopy = await readFile(new URL("../scripts/copy-android-apk.cjs", import.meta.url), "utf8");
 const electronMain = await readFile(new URL("../electron/main.cjs", import.meta.url), "utf8");
 const packageJson = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
 const { isAllowedAppRequest } = createRequire(import.meta.url)("../electron/network-policy.cjs");
 
-test("Android native request policy allows only the exact Cloud Eval GET and blocks other external URLs", () => {
+test("Android native request policy allows exact Cloud Eval and release-check GETs and blocks other external requests", () => {
   const method = androidMain.match(/private static boolean isLichessCloudEval\(Uri uri, String method\) \{([\s\S]*?)\n    \}/);
   assert.ok(method, "Android has a dedicated Cloud Eval allowlist");
   for (const requiredCheck of [
@@ -21,10 +22,20 @@ test("Android native request policy allows only the exact Cloud Eval GET and blo
     '"/api/cloud-eval".equals(uri.getPath())'
   ]) assert.ok(method[1].includes(requiredCheck), "allowlist requires " + requiredCheck);
   assert.match(androidMain,
-    /if \(isLichessCloudEval\(uri, request\.getMethod\(\)\)\) return null;\s*if \(!isAppOrigin\(uri\)\) return forbiddenResponse\(\);/,
-    "the request interceptor allows only Cloud Eval before blocking other external origins");
+    /if \(isLichessCloudEval\(uri, request\.getMethod\(\)\) \|\| isLatestReleaseApi\(uri, request\.getMethod\(\)\)\) return null;\s*if \(!isAppOrigin\(uri\)\) return forbiddenResponse\(\);/,
+    "the request interceptor allows only Cloud Eval and the single project release-check endpoint");
+  assert.match(androidMain, /"api\.github\.com"\.equals\(uri\.getHost\(\)\)[\s\S]*?"\/repos\/repsaaa\/repsachess-tal-style\/releases\/latest"\.equals\(uri\.getPath\(\)\)/,
+    "release metadata requests are limited to the exact public latest-release API path");
+  assert.match(androidMain, /startActivity\(new Intent\(Intent\.ACTION_VIEW, uri\)\)/,
+    "the native host opens only its exact APK download URL in the Android download handler");
+  assert.match(androidMain, /releases\/download\/v\[0-9\][\s\S]*?repsachess-android/,
+    "the native host allowlists only versioned signed APK asset paths");
   assert.match(androidMain, /if \(!isAppOrigin\(uri\)\) return forbiddenResponse\(\);/,
     "all other non-app Android requests are blocked");
+  assert.match(androidMain, /setWebChromeClient\(new WebChromeClient\(\)[\s\S]*?onJsConfirm[\s\S]*?new android\.app\.AlertDialog\.Builder/,
+    "Android presents the update confirmation in a native WebView dialog");
+  assert.match(html, /connect-src[^\"]*https:\/\/api\.github\.com/,
+    "the packaged page CSP permits only the explicitly allowlisted release metadata host");
 });
 
 test("Android and Electron identify the versioned app in Cloud Eval User-Agent", () => {

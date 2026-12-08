@@ -45,10 +45,10 @@ jobs:
           RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
         run: |
           mkdir -p dist
-          gh release download "$RELEASE_TAG" --pattern 'repsachess-android-v*.apk' --pattern 'repsachess-npm-sbom.spdx.json' --dir dist || true
+          gh release download "$RELEASE_TAG" --pattern 'repsachess-android.apk' --pattern 'repsachess-android-v*.apk' --pattern 'repsachess-npm-sbom.spdx.json' --dir dist || true
           cd dist
           if compgen -G 'repsachess-android-v*.apk' > /dev/null; then
-            sha256sum repsachess-android-v*.apk repsachess-linux.AppImage repsachess-npm-sbom.spdx.json > SHA256SUMS.txt
+            sha256sum repsachess-android.apk repsachess-android-v*.apk repsachess-linux.AppImage repsachess-npm-sbom.spdx.json > SHA256SUMS.txt
           else
             sha256sum repsachess-linux.AppImage > SHA256SUMS.txt
           fi

@@ -26,10 +26,13 @@ function formatScore(candidate, perspective) {
   return cp > 0 ? "+" + pawns : cp < 0 ? "−" + Math.abs(Number(pawns)).toFixed(2) : "0.00";
 }
 
-/** Display a Stockfish score from White's perspective. */
-export function formatEvaluation(candidate, sideToMove = "w") {
+/** Display a Stockfish score from White's perspective. UCI cp/mate are for the root side to move. */
+export function formatWhitePerspectiveEvaluation(candidate, sideToMove = "w") {
   return formatScore(candidate, sideToMove === "b" ? -1 : 1);
 }
+
+/** Backwards-compatible alias; prefer the explicit perspective name in UI code. */
+export const formatEvaluation = formatWhitePerspectiveEvaluation;
 
 /** UCI candidate scores are already expressed for the side that is to move. */
 export function formatSideToMoveEvaluation(candidate) {
@@ -40,7 +43,7 @@ export function evaluationBarAnchor(boardFlipped) {
   return boardFlipped ? "top" : "bottom";
 }
 
-/** WDL expected-score fill from White's side; null means the source has no WDL. */
+/** Convert root-side-to-move WDL to a White expected-score fill; null means WDL is absent. */
 export function evaluationBarFill(candidate, sideToMove = "w") {
   if (!Array.isArray(candidate?.wdl) || candidate.wdl.length !== 3) return null;
   const values = candidate.wdl.map(Number);

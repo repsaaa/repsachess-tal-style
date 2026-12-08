@@ -9,6 +9,7 @@ import {
   evaluationSafetyLimit,
   evaluationLoss,
   formatEvaluation,
+  formatWhitePerspectiveEvaluation,
   formatSideToMoveEvaluation,
   formatEvaluationDelta,
   groupMoveHistory,
@@ -98,6 +99,27 @@ test("black-to-move candidate text and evaluation bar use their declared perspec
   assert.ok(Math.abs(evaluationBarFill(candidate, game.turn()) - 22.4) < 1e-9,
     "the white expected-result fill is consistent with the numeric white score");
   assert.equal(evaluationBarAnchor(true), "top", "board rotation changes only the white region's display anchor");
+});
+
+test("PV1 and PV2 from one black-to-move snapshot keep one score perspective through recommendation and bar formatting", () => {
+  const fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1";
+  const positionId = canonicalPositionId(fen);
+  const lines = [
+    { fen, positionId, analysisId: 7, snapshotGeneration: 3, depth: 10, multipv: 1, uci: "d7d5", pv: "d7d5 e2e4", cp: -200, mate: null, wdl: [100, 200, 700], bound: null },
+    { fen, positionId, analysisId: 7, snapshotGeneration: 3, depth: 10, multipv: 2, uci: "e7e5", pv: "e7e5 e2e4", cp: -250, mate: null, wdl: [80, 220, 700], bound: null }
+  ];
+  assert.equal(isCompleteMultiPvSnapshot(lines, 2, positionId, fen), true);
+  assert.ok(lines.every((line) => line.analysisId === 7 && line.depth === 10 && line.snapshotGeneration === 3));
+  assert.deepEqual(lines.map((line) => line.uci), ["d7d5", "e7e5"], "rank, UCI move, score and PV stay paired");
+  assert.deepEqual(lines.map((line) => formatSideToMoveEvaluation(line)), ["−2.00", "−2.50"],
+    "both recommendation values use the same black-to-move UCI perspective");
+  assert.deepEqual(lines.map((line) => formatWhitePerspectiveEvaluation(line, "b")), ["+2.00", "+2.50"],
+    "the position score converts each PV exactly once to White's perspective");
+  const whiteFill = lines.map((line) => evaluationBarFill(line, "b"));
+  assert.ok(Math.abs(whiteFill[0] - 77.6) < 1e-9 && Math.abs(whiteFill[1] - 78.52) < 1e-9,
+    "the white portion of the WDL scale is calculated from each matching PV record");
+  assert.equal(evaluationBarAnchor(false), "bottom");
+  assert.equal(evaluationBarAnchor(true), "top", "board orientation changes the painted edge, not the numerical white value");
 });
 
 test("UCI MultiPV rank order uses side-to-move scores, mate distance, and WDL only when comparable", () => {

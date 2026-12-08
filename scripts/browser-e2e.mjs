@@ -204,13 +204,28 @@ try {
     assert.equal(await page.locator("#best-move").innerText(), "—", "old-position result cannot update the new FEN");
     await page.evaluate(() => { const worker = window.__fakeStockfish.workers.at(-1); worker.emitSnapshot(10, 10); worker.finish(); });
     await page.waitForFunction(() => document.querySelector("#best-move")?.textContent === "d5");
+    assert.equal(await page.locator(".analysis-column .best-item").getAttribute("data-uci"), "d7d5");
+    assert.equal(await page.locator(".analysis-column .best-item .recommendation-eval").innerText(), "+0.38 · сторона хода · Stockfish 19 Full");
+    assert.equal(await page.locator("#second-slot .second-item").getAttribute("data-uci"), "e7e5");
+    assert.equal(await page.locator("#second-slot .recommendation-move").innerText(), "e5");
+    assert.equal(await page.locator("#second-slot .recommendation-eval").innerText(), "+0.36 · сторона хода · Stockfish 19 Full");
+    assert.equal(await page.locator("#creative-slot .creative-item").getAttribute("data-uci"), "h7h6");
+    assert.equal(await page.locator(".move-arrow.arrow-best").getAttribute("data-uci"), "d7d5");
+    assert.equal(await page.locator(".move-arrow.arrow-second").getAttribute("data-uci"), "e7e5");
+    assert.equal(await page.locator(".move-arrow.arrow-creative").getAttribute("data-uci"), "h7h6");
+    assert.equal(await page.locator("#best-line").innerText(), "d5 Nf3");
+    assert.equal(await page.locator("#second-slot .recommendation-line").innerText(), "e5 Nf3");
     assert.equal(await page.locator("#eval-value").innerText(), "−0.38",
       "black-to-move engine scores are displayed in White's perspective");
     const evalHeight = await page.locator(".eval-white-fill").evaluate((element) => element.style.height);
+    const bestArrowStart = await page.locator(".move-arrow.arrow-best").evaluate((element) => [element.getAttribute("x1"), element.getAttribute("y1")]);
     await page.locator("[data-action='flip']").first().click();
     assert.equal(await page.locator("#eval-value").innerText(), "−0.38", "flipping does not change the score sign");
     assert.equal(await page.locator(".eval-white-fill").evaluate((element) => element.style.height), evalHeight,
       "flipping changes only the physical scale orientation");
+    assert.notDeepEqual(await page.locator(".move-arrow.arrow-best").evaluate((element) => [element.getAttribute("x1"), element.getAttribute("y1")]), bestArrowStart,
+      "rotating the board changes arrow coordinates while preserving its UCI candidate");
+    assert.equal(await page.locator(".move-arrow.arrow-best").getAttribute("data-uci"), "d7d5");
     await context.close();
   }
 
