@@ -105,8 +105,7 @@ fs.writeFileSync(path.join(dist, "repsachess-npm-sbom.spdx.json"), JSON.stringif
 const requestedFiles = process.argv.slice(2);
 const files = requestedFiles.length ? requestedFiles : fs.readdirSync(dist, { withFileTypes: true })
   .filter((entry) => entry.isFile() && (
-    new RegExp("^repsachess-(?:android|windows|linux|macos|ios)(?:-v" + escapedVersion + ")?(?:-[a-z0-9-]+)?\\.(?:apk|exe|msix|appimage|dmg|ipa)$", "i").test(entry.name) ||
-    entry.name === "repsachess-v" + version + "-all-project-files.md"
+    new RegExp("^repsachess-(?:android|windows|linux|macos|ios)(?:-v" + escapedVersion + ")?(?:-[a-z0-9-]+)?\\.(?:apk|exe|msix|appimage|dmg|ipa)$", "i").test(entry.name)
   ))
   .map((entry) => path.join("dist", entry.name))
   .sort();

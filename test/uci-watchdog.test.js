@@ -105,10 +105,10 @@ test("an absolute search deadline expires even when info messages keep resetting
   const runtime = installFakeRuntime();
   let now = 0;
   const engine = new UciEngine("stockfish-full.js", 25, 120000, () => now);
-  let errors = 0;
+  let timeouts = 0;
   let message = "";
   try {
-    engine.requestAnalysis({ fen: START_POSITION, depth: 5, onError: (value) => { errors += 1; message = value; } });
+    engine.requestAnalysis({ fen: START_POSITION, depth: 10, onTimeout: (value) => { timeouts += 1; message = value; } });
     const worker = runtime.workers[0];
     worker.onmessage({ data: "uciok" });
     worker.onmessage({ data: "readyok" });
@@ -127,10 +127,10 @@ test("an absolute search deadline expires even when info messages keep resetting
     hardDeadline.callback();
     assert.equal(worker.terminated, true);
     assert.equal(engine.active, null);
-    assert.equal(errors, 1);
+    assert.equal(timeouts, 1);
     assert.match(message, /жёсткий предел времени поиска/i);
     hardDeadline.callback();
-    assert.equal(errors, 1, "a stale deadline callback is idempotent");
+    assert.equal(timeouts, 1, "a stale deadline callback is idempotent");
   } finally {
     engine.terminate();
     runtime.restore();
@@ -143,13 +143,13 @@ test("bestmove clears the absolute deadline so it cannot fail a finished analysi
   let errors = 0;
   let completed = 0;
   try {
-    engine.requestAnalysis({ fen: START_POSITION, depth: 5, multipv: 1,
+    engine.requestAnalysis({ fen: START_POSITION, depth: 10, multipv: 1,
       onComplete: () => { completed += 1; }, onError: () => { errors += 1; } });
     const worker = runtime.workers[0];
     worker.onmessage({ data: "uciok" });
     worker.onmessage({ data: "readyok" });
     const hardDeadline = runtime.timers.find((timer) => timer.delay === 120000 && !timer.cleared);
-    worker.onmessage({ data: "info depth 5 multipv 1 score cp 20 wdl 400 400 200 pv e2e4 e7e5" });
+    worker.onmessage({ data: "info depth 10 multipv 1 score cp 20 wdl 400 400 200 pv e2e4 e7e5" });
     worker.onmessage({ data: "bestmove e2e4" });
     assert.equal(completed, 1);
     assert.equal(hardDeadline.cleared, true);
@@ -165,12 +165,12 @@ test("a delayed deadline timer cannot accept bestmove after the monotonic wall-c
   const runtime = installFakeRuntime();
   let now = 100;
   const engine = new UciEngine("stockfish-full.js", 25, 1000, () => now);
-  let errors = 0;
+  let timeouts = 0;
   let completed = 0;
   try {
-    engine.requestAnalysis({ fen: START_POSITION, depth: 5, multipv: 1,
-      onComplete: () => { completed += 1; }, onError: (message) => {
-        errors += 1;
+    engine.requestAnalysis({ fen: START_POSITION, depth: 10, multipv: 1,
+      onComplete: () => { completed += 1; }, onTimeout: (message) => {
+        timeouts += 1;
         assert.match(message, /жёсткий предел времени поиска/i);
       } });
     const worker = runtime.workers[0];
@@ -182,10 +182,10 @@ test("a delayed deadline timer cannot accept bestmove after the monotonic wall-c
     // Model browser suspension: the timeout callback has not run, but a queued
     // bestmove is delivered after the monotonic search deadline.
     now += 1001;
-    worker.onmessage({ data: "info depth 5 multipv 1 score cp 20 wdl 400 400 200 pv e2e4 e7e5" });
+    worker.onmessage({ data: "info depth 10 multipv 1 score cp 20 wdl 400 400 200 pv e2e4 e7e5" });
     worker.onmessage({ data: "bestmove e2e4" });
     assert.equal(completed, 0, "late UCI messages must not beat a delayed timer callback");
-    assert.equal(errors, 1);
+    assert.equal(timeouts, 1);
     assert.equal(worker.terminated, true);
     assert.equal(engine.active, null);
   } finally {
@@ -200,12 +200,12 @@ test("a hung cancelled Worker is replaced so the newest queued position can cont
   const engine = new UciEngine("stockfish-full.js", 25, 1000, () => now);
   let errors = 0;
   try {
-    engine.requestAnalysis({ fen: START_POSITION, depth: 5, onError: () => { errors += 1; } });
+    engine.requestAnalysis({ fen: START_POSITION, depth: 10, onError: () => { errors += 1; } });
     const oldWorker = runtime.workers[0];
     oldWorker.onmessage({ data: "uciok" });
     oldWorker.onmessage({ data: "readyok" });
     const newFen = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1";
-    engine.requestAnalysis({ fen: newFen, depth: 5, onError: () => { errors += 1; } });
+    engine.requestAnalysis({ fen: newFen, depth: 10, onError: () => { errors += 1; } });
     const deadline = runtime.timers.find((timer) => timer.delay === 1000 && !timer.cleared);
     assert.equal(engine.active.cancelled, true);
     assert.equal(engine.pending.fen, newFen);
@@ -220,7 +220,7 @@ test("a hung cancelled Worker is replaced so the newest queued position can cont
     replacement.onmessage({ data: "readyok" });
     assert.equal(engine.active.fen, newFen);
     assert.ok(replacement.commands.includes("position fen " + newFen));
-    assert.ok(replacement.commands.includes("go depth 5"));
+    assert.ok(replacement.commands.includes("go depth 10"));
   } finally {
     engine.terminate();
     runtime.restore();

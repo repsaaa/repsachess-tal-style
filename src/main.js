@@ -15,7 +15,7 @@ import {
   validatePositionFen
 } from "./core.js";
 import { UciEngine } from "./uciEngine.js";
-import { AnalysisController } from "./analysisController.js";
+import { AnalysisController, retainStrongerSnapshot } from "./analysisController.js";
 import { cloudResultAsMultiPvSnapshot, LichessCloudEvalClient } from "./lichessCloudEval.js";
 import { eraseEditorPiece, moveEditorPiece, placeEditorPiece, rememberEditorChange, restoreEditorHistory, setEditorTurn } from "./editor.js";
 import "./style.css";
@@ -28,7 +28,7 @@ if (window.top !== window.self) {
   throw new Error("repsachess embedding is blocked.");
 }
 const fullEngineUrl = APP_BASE_PATH + "engine/full/stockfish-19-single.js";
-const QUICK_ANALYSIS_DEPTH = 5;
+const ANALYSIS_TARGET_DEPTH = 10;
 const engine = new UciEngine(fullEngineUrl);
 const lichessCloudEval = new LichessCloudEvalClient();
 const startupMarks = new Set();
@@ -65,9 +65,10 @@ let state = {
   renderDeferred: false,
   engineStatus: "Загрузка Stockfish",
   maxLoss: 50,
-  cloudEvalEnabled: (() => {
-    try { return localStorage.getItem("repsachess.cloudEval.enabled") !== "false"; } catch { return true; }
-  })(),
+  // Cloud Eval is retained in the codebase but deliberately disabled in this
+  // release. Ignore any legacy localStorage preference so no network request
+  // can be enabled by an older installation's saved value.
+  cloudEvalEnabled: false,
   cloudEvalPreview: null,
   candidates: [],
   resultPositionId: null,
@@ -147,7 +148,7 @@ function applyDisplayedSnapshot(snapshot) {
 function acceptCandidateSnapshot(lines, fen, expectedPvs, analysisId, { allowPartial = false } = {}) {
   const positionId = prepareResultPosition(fen);
   const normalized = lines.map((line) => ({ ...line, fen, positionId, analysisId }));
-  if (Number(lines[0]?.depth) !== QUICK_ANALYSIS_DEPTH ||
+  if (Number(lines[0]?.depth) !== ANALYSIS_TARGET_DEPTH ||
       !(allowPartial
         ? isValidMultiPvPrefix(lines, expectedPvs, positionId, fen)
         : isCompleteMultiPvSnapshot(lines, expectedPvs, positionId, fen))) return false;
@@ -193,7 +194,7 @@ function acceptCloudResult(result, fen, positionId, analysisId, config) {
 }
 
 function currentAnalysisConfig() {
-  return { profile: "quick", depth: QUICK_ANALYSIS_DEPTH, maxLoss: state.maxLoss, engine: engine.profile };
+  return { profile: "progressive", depth: ANALYSIS_TARGET_DEPTH, maxLoss: state.maxLoss, engine: engine.profile };
 }
 
 function evaluationSourceLabel(result) {
@@ -527,6 +528,12 @@ function updateCloudEvalSlot() {
 
 function engineWaitingMarkup() {
   const result = displayResult();
+  if (result?.partial) return '<div class="engine-waiting partial-result" role="status">Цель глубины ' +
+    ANALYSIS_TARGET_DEPTH + ' ply не достигнута · показан частичный результат</div>';
+  if (state.finalResult?.partial && /Целевая глубина не достигнута/.test(state.engineStatus)) {
+    return '<div class="engine-waiting partial-result" role="status">' + escapeHtml(state.engineStatus) + '</div>';
+  }
+  if (result?.complete === false) return '<div class="engine-waiting preliminary-result" role="status">Предварительно · анализ продолжается</div>';
   if (result || state.analysisPaused || state.backgroundPaused ||
       /ошиб|не поддерж|^(Мат|Пат|Ничья|Можно заявить)/i.test(state.engineStatus)) return "";
   const loading = /загрузка/i.test(state.engineStatus);
@@ -687,11 +694,8 @@ function settingsMarkup() {
   return '<div class="modal-backdrop" data-dismiss="true"><section class="modal settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">' +
     '<div class="modal-heading"><div><p class="eyebrow">ДВИЖОК</p><h2 id="settings-title">Настройки анализа</h2></div>' +
     '<button class="icon-button" data-action="close-modal" aria-label="Закрыть">×</button></div>' +
-    '<div class="setting-row"><div><strong>Stockfish 19 Full</strong><span>Один расчёт · глубина 5 ply · MultiPV до 10</span></div></div>' +
-    '<p class="field-hint">Результаты публикуются один раз после полного согласованного снимка.</p>' +
-    '<div class="tool-section cloud-setting"><label class="check-option"><input id="cloud-eval-enabled" type="checkbox"' +
-      (state.cloudEvalEnabled ? " checked" : "") + '><span>Проверять кэш Lichess параллельно с Stockfish</span></label>' +
-      '<p class="field-hint">Включено по умолчанию. Для каждой зафиксированной позиции параллельно с локальным поиском отправляется только FEN и параметры запроса, без истории партии или личных данных. Полный безопасный набор из трёх валидных линий может заменить локальный результат, только если пришёл до публикации первой линии Stockfish; после первой локальной публикации поздний ответ не меняет рекомендации. При промахе, таймауте, 429 или недоступности локальный Stockfish Full продолжает расчёт на глубине 5 ply. Браузерная PWA не может задавать User-Agent через fetch, поэтому Lichess может ограничивать прямые запросы; локальный анализ остаётся доступен. Черновики редактора не отправляются.</p></div>' +
+    '<div class="setting-row"><div><strong>Stockfish 19 Full</strong><span>Постепенные варианты · цель ' + ANALYSIS_TARGET_DEPTH + ' ply · MultiPV до 10</span></div></div>' +
+    '<p class="field-hint">Синий, серый и безопасный фиолетовый ходы появляются из согласованных линий поиска. Итог фиксируется после bestmove на целевой глубине. Cloud Eval временно выключен; запросы в сеть не отправляются.</p>' +
     '<div class="setting-row"><div><strong>Допустимая потеря</strong><span>Максимальная разница от лучшего хода</span></div>' +
     '<output id="loss-value">' + (state.maxLoss / 100).toFixed(2) + "</output></div>" +
     '<input id="loss-control" type="range" min="0" max="50" step="5" value="' + state.maxLoss + '">' +
@@ -781,9 +785,7 @@ function render() {
   rootElement.innerHTML = [
     '<main class="app-shell">',
     '<header class="topbar"><a class="brand" href="' + APP_BASE_PATH + '" aria-label="repsachess — главная"><span class="brand-mark">r</span><span class="brand-word">repsachess</span><span class="brand-sub">АНАЛИЗ</span></a>',
-    '<div class="top-actions"><span class="online-badge" title="' + (state.cloudEvalEnabled
-      ? "Автоматическая проверка публичного кэша Lichess; при промахе используется локальный Stockfish"
-      : "Локальный анализ Stockfish") + '"><span class="status-led"></span>' + (state.cloudEvalEnabled ? "Lichess · Stockfish" : "Локально") + "</span>",
+    '<div class="top-actions"><span class="online-badge" title="Локальный анализ Stockfish"><span class="status-led"></span>Локально</span>',
     '<button class="subtle-button header-button" data-action="open-editor">Создать позицию</button>',
     '<button class="icon-button flip-header" data-action="flip" aria-label="Перевернуть доску" title="Перевернуть доску">⇅</button>',
     '<button class="icon-button" data-action="toggle-menu" aria-label="Меню">⋮</button>',
@@ -922,7 +924,7 @@ function analyzeCurrent() {
     analysisId,
     fen,
     config,
-    targetDepth: QUICK_ANALYSIS_DEPTH
+    targetDepth: ANALYSIS_TARGET_DEPTH
   });
   state.analysisController.setStatus("loading");
   const isCurrentAnalysis = () => {
@@ -947,8 +949,7 @@ function analyzeCurrent() {
     return;
   }
 
-  state.engineStatus = state.cloudEvalEnabled
-    ? "Stockfish считает · проверяем кэш параллельно" : "Ожидаем расчёт Stockfish";
+  state.engineStatus = "Ожидаем расчёт Stockfish";
   renderEngineViews();
   let localLinePublished = false;
   let cloudWon = false;
@@ -963,21 +964,23 @@ function analyzeCurrent() {
     if (!isCurrentAnalysis()) return;
     const expectedPvs = Math.min(10, game.moves().length || 1);
     markStartupOnce("search-start");
-    state.engineStatus = state.cloudEvalEnabled
-      ? "Stockfish считает · проверяем кэш параллельно" : "Stockfish выполняет одноразовый расчёт";
+    state.engineStatus = "Stockfish выполняет поиск";
     renderEngineViews();
     engine.requestAnalysis({
       fen,
       multipv: expectedPvs,
-      depth: QUICK_ANALYSIS_DEPTH,
+      depth: ANALYSIS_TARGET_DEPTH,
       onUpdate: (lines) => {
         if (!isCurrentAnalysis() || cloudWon) return;
         const normalized = lines.map((line) => ({ ...line, fen, positionId, analysisId }));
         const snapshot = state.analysisController?.acceptProgressLines(normalized, expectedPvs, analysisId);
         if (!snapshot) return;
         localLinePublished = true;
-        state.latestPublishedSnapshot = snapshot;
-        applyDisplayedSnapshot(snapshot);
+        const displayed = retainStrongerSnapshot(state.latestPublishedSnapshot, snapshot, state.displayedDepthFloor);
+        if (displayed === snapshot) {
+          state.latestPublishedSnapshot = snapshot;
+          applyDisplayedSnapshot(snapshot);
+        }
         renderEngineViews();
         if (snapshot.best) markStartupOnce("first-valid-line");
         if (snapshot.second) markStartupOnce("first-valid-pv-1-to-2");
@@ -988,13 +991,13 @@ function analyzeCurrent() {
         if (!isCurrentAnalysis() || cloudWon) return;
         localLinePublished = true;
         if (!acceptCandidateSnapshot(lines, fen, expectedPvs, analysisId, { allowPartial: true }) || !publishFinalResult()) {
-          state.analysisController?.fail("Stockfish не вернул валидный префикс линий на глубине 5 ply.");
+          state.analysisController?.fail("Stockfish не вернул валидный префикс линий на целевой глубине " + ANALYSIS_TARGET_DEPTH + " ply.");
           state.engineStatus = "Ошибка Stockfish";
           renderEngineViews();
-          showToast("Stockfish не подтвердил ни одной валидной линии на глубине 5 ply.");
+          showToast("Stockfish не подтвердил валидные линии на целевой глубине " + ANALYSIS_TARGET_DEPTH + " ply.");
           return;
         }
-        state.engineStatus = "Одноразовый расчёт завершён";
+        state.engineStatus = "Анализ завершён · Stockfish";
         renderEngineViews();
         markStartupOnce("analysis-complete");
         if (state.finalResult?.creative) {
@@ -1002,7 +1005,25 @@ function analyzeCurrent() {
           markStartupOnce("first-visible-safe-three-arrows");
         }
       },
-      onError: fail
+      onError: fail,
+      onTimeout: (message) => {
+        if (!isCurrentAnalysis()) return;
+        const partial = state.analysisController?.publishFinal({ reason: "hard-timeout" });
+        if (!partial) {
+          fail(message);
+          return;
+        }
+        const displayed = retainStrongerSnapshot(state.latestPublishedSnapshot, partial, state.displayedDepthFloor);
+        state.finalResult = partial;
+        if (displayed === partial) {
+          state.latestPublishedSnapshot = partial;
+          applyDisplayedSnapshot(partial);
+          state.engineStatus = "Целевая глубина не достигнута";
+        } else {
+          state.engineStatus = "Целевая глубина не достигнута · сохранён предыдущий результат " + displayed.objectiveDepth + " ply";
+        }
+        renderEngineViews();
+      }
     });
   };
   runLocalCalculation();
@@ -1116,7 +1137,7 @@ function scheduleEditorPreview(delay = 280) {
     renderEngineViews();
     return;
   }
-  const config = { profile: "quick", depth: QUICK_ANALYSIS_DEPTH, maxLoss: state.maxLoss, engine: engine.profile };
+  const config = { profile: "progressive", depth: ANALYSIS_TARGET_DEPTH, maxLoss: state.maxLoss, engine: engine.profile };
   const configKey = JSON.stringify(config);
   if (state.finalResult?.source === "stockfish" && state.finalResult.positionId === positionId && state.finalResult.configKey === configKey) {
     editor.error = "";
@@ -1142,7 +1163,7 @@ function scheduleEditorPreview(delay = 280) {
     analysisId,
     fen,
     config,
-    targetDepth: QUICK_ANALYSIS_DEPTH
+    targetDepth: ANALYSIS_TARGET_DEPTH
   });
   state.analysisController.setStatus("loading");
   state.finalResult = null;
@@ -1182,21 +1203,24 @@ function scheduleEditorPreview(delay = 280) {
     engine.requestAnalysis({
       fen,
       multipv: candidatePvs,
-      depth: QUICK_ANALYSIS_DEPTH,
+      depth: ANALYSIS_TARGET_DEPTH,
       onUpdate: (lines) => {
         if (!isCurrent()) return;
         const normalized = lines.map((line) => ({ ...line, fen, positionId, analysisId }));
         const snapshot = state.analysisController?.acceptProgressLines(normalized, candidatePvs, analysisId);
         if (!snapshot) return;
-        state.latestPublishedSnapshot = snapshot;
-        applyDisplayedSnapshot(snapshot);
+        const displayed = retainStrongerSnapshot(state.latestPublishedSnapshot, snapshot, state.displayedDepthFloor);
+        if (displayed === snapshot) {
+          state.latestPublishedSnapshot = snapshot;
+          applyDisplayedSnapshot(snapshot);
+        }
         activeEditor.status = "Предварительные линии Stockfish";
         renderEngineViews();
       },
       onComplete: (lines) => {
         if (!isCurrent()) return;
         if (!acceptCandidateSnapshot(lines, fen, candidatePvs, analysisId, { allowPartial: true }) || !publishFinalResult()) {
-          state.analysisController?.fail("Stockfish не вернул валидный префикс линий на глубине 5 ply.");
+          state.analysisController?.fail("Stockfish не вернул валидный префикс линий на целевой глубине " + ANALYSIS_TARGET_DEPTH + " ply.");
           activeEditor.status = "Ошибка расчёта Stockfish";
           renderEngineViews();
           return;
@@ -1204,7 +1228,25 @@ function scheduleEditorPreview(delay = 280) {
         activeEditor.status = "Готово · Stockfish";
         renderEngineViews();
       },
-      onError
+      onError,
+      onTimeout: (message) => {
+        if (!isCurrent()) return;
+        const partial = state.analysisController?.publishFinal({ reason: "hard-timeout" });
+        if (!partial) {
+          onError(message);
+          return;
+        }
+        const displayed = retainStrongerSnapshot(state.latestPublishedSnapshot, partial, state.displayedDepthFloor);
+        state.finalResult = partial;
+        if (displayed === partial) {
+          state.latestPublishedSnapshot = partial;
+          applyDisplayedSnapshot(partial);
+          activeEditor.status = "Цель глубины не достигнута · частичный результат";
+        } else {
+          activeEditor.status = "Цель глубины не достигнута · сохранён предыдущий результат " + displayed.objectiveDepth + " ply";
+        }
+        renderEngineViews();
+      }
     });
   }, delay);
 }
@@ -1428,23 +1470,10 @@ function handleAction(action) {
   }
   if (action === "apply-settings") {
     const previousConfig = JSON.stringify(currentAnalysisConfig());
-    const previousCloudEnabled = state.cloudEvalEnabled;
     state.maxLoss = Number(document.querySelector("#loss-control")?.value || state.maxLoss);
-    state.cloudEvalEnabled = Boolean(document.querySelector("#cloud-eval-enabled")?.checked);
-    try { localStorage.setItem("repsachess.cloudEval.enabled", String(state.cloudEvalEnabled)); } catch { /* optional preference */ }
     state.modal = null;
     const configurationChanged = previousConfig !== JSON.stringify(currentAnalysisConfig());
     if (configurationChanged) return renderThenAnalyze();
-    if (previousCloudEnabled !== state.cloudEvalEnabled) {
-      if (state.cloudEvalEnabled) {
-        try {
-          const fen = validatePositionFen(currentFen()).fen();
-          requestCloudPreview(fen, canonicalPositionId(fen));
-        } catch { state.cloudEvalPreview = null; }
-      } else {
-        state.cloudEvalPreview = null;
-      }
-    }
     render();
     return;
   }

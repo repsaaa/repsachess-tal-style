@@ -7,6 +7,16 @@ function normalizedConfigKey(config) {
   return JSON.stringify(config || {});
 }
 
+export function retainStrongerSnapshot(previous, incoming, depthFloor = 0) {
+  if (!incoming) return previous || null;
+  const previousDepth = Number(previous?.objectiveDepth);
+  const incomingDepth = Number(incoming.objectiveDepth);
+  if (previous && previous.positionId === incoming.positionId && previous.configKey === incoming.configKey &&
+      Number.isFinite(previousDepth) && Number.isFinite(incomingDepth) &&
+      previousDepth > incomingDepth && previousDepth >= Number(depthFloor || 0)) return previous;
+  return incoming;
+}
+
 /** Owns one position's objective Stockfish search and publication boundary. */
 export class AnalysisController {
   constructor({ fen, config = {}, targetDepth = 0, analysisId } = {}) {
@@ -129,15 +139,20 @@ export class AnalysisController {
     const fullPoolCreativeRefinement = Boolean(previous?.creative && next.creative &&
       previous.creative.uci !== next.creative.uci && prefix.length === expectedPvs &&
       depth < this.targetDepth && this.creativeStageCount < 2);
-    const previousCountAtDepth = previous?.objectiveDepth === depth ? previous.candidates.length : 0;
-    const addedRank = prefix.length > previousCountAtDepth;
+    const previousByRank = new Map((previous?.objectiveDepth === depth ? previous.candidates : [])
+      .map((line) => [line.multipv, line]));
+    const changedLine = prefix.some((line) => {
+      const old = previousByRank.get(line.multipv);
+      return !old || old.uci !== line.uci || old.pv !== line.pv || old.cp !== line.cp || old.mate !== line.mate ||
+        JSON.stringify(old.wdl) !== JSON.stringify(line.wdl);
+    });
     if (earlyCreative || fullPoolCreativeRefinement) this.creativeStageCount += 1;
     // Keep the entire previously rendered set when a deeper iteration is only
     // partially available. Never mix a new-depth best move with old-depth
     // second/creative arrows.
     if (newDepth && previous &&
         ((previous.second && !next.second) || (previous.creative && !next.creative))) return null;
-    if (!newDepth && !addedRank && !addedSecond && !earlyCreative && !fullPoolCreativeRefinement) return null;
+    if (!newDepth && !changedLine && !addedSecond && !earlyCreative && !fullPoolCreativeRefinement) return null;
     this.publishedSnapshot = next;
     return next;
   }
@@ -168,7 +183,8 @@ export class AnalysisController {
 
   publishFinal({ reason = "target-reached" } = {}) {
     if (this.finalResult || this.status === "completed" || this.status === "error") return false;
-    const partial = reason === "manual-stop" && this.manuallyStopped && this.objectiveDepth < this.targetDepth;
+    const partial = (reason === "hard-timeout" || (reason === "manual-stop" && this.manuallyStopped)) &&
+      this.objectiveDepth < this.targetDepth;
     const finalSnapshot = this.objectiveSnapshot;
     if (partial) {
       if (!this.progressSnapshot?.candidates?.length && !this.progressSnapshot?.length) return false;
@@ -202,7 +218,7 @@ export class AnalysisController {
       second,
       creative,
       candidates,
-      complete: true,
+      complete: !partial,
       completeMultiPv: this.objectiveSnapshotComplete,
       reason,
       partial,
@@ -210,7 +226,7 @@ export class AnalysisController {
       publishedAt: Date.now()
     });
     this.publishedSnapshot = this.finalResult;
-    this.status = partial ? "manual-stop" : "completed";
+    this.status = partial && reason === "manual-stop" ? "manual-stop" : "completed";
     return this.finalResult;
   }
 

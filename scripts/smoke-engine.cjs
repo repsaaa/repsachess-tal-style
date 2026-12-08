@@ -68,7 +68,7 @@ function processLine(line) {
     stage = "multipv";
     uciReadyAt = performance.now();
     searchStartedAt = uciReadyAt;
-    send("position startpos", "go depth 5");
+    send("position startpos", "go depth 10");
     return;
   }
   if (line === "readyok" && stage === "ready-restricted") {
@@ -89,7 +89,7 @@ function processLine(line) {
     let ranks = earlyRanksByDepth.get(depth);
     if (!ranks) earlyRanksByDepth.set(depth, ranks = new Set());
     ranks.add(multipv);
-    if (depth === 5 && ranks.size === 10) {
+    if (depth === 10 && ranks.size === 10) {
       earlyDepth = { depth, elapsedMs: Math.round(performance.now() - searchStartedAt) };
     }
     return;
@@ -101,8 +101,8 @@ function processLine(line) {
   if (!line.startsWith("bestmove ")) return;
   const bestmove = line.match(/^bestmove\s+(\S+)/)?.[1] || "";
   if (stage === "multipv") {
-    if (multipvCount < 10 || !sawWdl || earlyRanksByDepth.get(5)?.size !== 10 || !earlyDepth) {
-      return finish(new Error("Full engine did not complete all ten same-depth MultiPV lines at depth five with WDL."));
+    if (multipvCount < 10 || !sawWdl || earlyRanksByDepth.get(10)?.size !== 10 || !earlyDepth) {
+      return finish(new Error("Full engine did not complete all ten same-depth MultiPV lines at depth ten with WDL."));
     }
     stage = "ready-restricted";
     send("setoption name MultiPV value 1", "isready");
@@ -112,7 +112,7 @@ function processLine(line) {
     send("isready");
   } else if (stage === "root") {
     if (bestmove !== "a1b1" || !sawRestrictedPv) return finish(new Error("Full engine failed legal root-move verification for a1b1."));
-    console.log("Stockfish 19 Full process smoke passed (Threads=1, Hash=128 MB, MultiPV=10, complete depth-five snapshot, WDL, restricted root moves).");
+    console.log("Stockfish 19 Full process smoke passed (Threads=1, Hash=128 MB, MultiPV=10, complete depth-ten snapshot, WDL, restricted root moves).");
     console.log("UCI ready in " + Math.round(uciReadyAt - startedAt) + " ms; complete same-depth PV 1–10 at depth " + earlyDepth.depth +
       " in " + earlyDepth.elapsedMs + " ms after search start, " +
       Math.round(uciReadyAt - startedAt + earlyDepth.elapsedMs) + " ms from process launch (process/WebAssembly smoke, not browser or app UI timing).");

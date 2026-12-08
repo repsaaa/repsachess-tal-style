@@ -37,8 +37,8 @@ const certificate = signerInfo.match(/Signer #1 certificate SHA-256 digest: ([0-
 if (!certificate) throw new Error("Could not read the release signer certificate fingerprint.");
 
 const badging = run(path.join(buildTools, aaptName), ["dump", "badging", source]);
-if (!/^package: name='com\.repsachess\.app' versionCode='25' versionName='0\.2\.18'/m.test(badging)) {
-  throw new Error("APK package identity or version does not match the v0.2.18 release.");
+if (!/^package: name='com\.repsachess\.app' versionCode='26' versionName='0\.2\.19'/m.test(badging)) {
+  throw new Error("APK package identity or version does not match the v0.2.19 release.");
 }
 if (!/^application: label='repsachess' icon='res\//m.test(badging)) {
   throw new Error("APK does not contain the repsachess launcher icon.");
@@ -67,10 +67,10 @@ const dist = path.join(root, "dist");
 fs.mkdirSync(dist, { recursive: true });
 const outputs = [
   path.join(dist, "repsachess-android.apk"),
-  path.join(dist, "repsachess-android-v0.2.18.apk")
+  path.join(dist, "repsachess-android-v0.2.19.apk")
 ];
 for (const destination of outputs) fs.copyFileSync(source, destination);
 console.log("Verified signed, non-debuggable Android release:");
-console.log("  package: com.repsachess.app v0.2.18 (versionCode 25)");
+console.log("  package: com.repsachess.app v0.2.19 (versionCode 26)");
 console.log("  signer SHA-256: " + certificate);
 for (const destination of outputs) console.log("  " + destination);

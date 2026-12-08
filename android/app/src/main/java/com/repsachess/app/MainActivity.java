@@ -57,7 +57,7 @@ public final class MainActivity extends Activity {
             });
         }
         WebSettings settings = view.getSettings();
-        settings.setUserAgentString(settings.getUserAgentString() + " repsachess/0.2.18" +
+        settings.setUserAgentString(settings.getUserAgentString() + " repsachess/0.2.19" +
                 " (+https://github.com/repsaaa/repsachess-tal-style)");
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);

@@ -106,7 +106,7 @@ export class UciEngine {
     }
   }
 
-  requestAnalysis({ fen, multipv = 1, depth, rootMove, rootMoves, onUpdate, onComplete, onError }) {
+  requestAnalysis({ fen, multipv = 1, depth, rootMove, rootMoves, onUpdate, onComplete, onError, onTimeout }) {
     let legalUciMoves;
     try {
       legalUciMoves = new Set(new Chess(fen).moves({ verbose: true }).map((move) => move.lan));
@@ -135,6 +135,7 @@ export class UciEngine {
       onUpdate,
       onComplete,
       onError,
+      onTimeout,
       depthSnapshots: new Map()
     };
     if (this.active) this.active.cancelled = true;
@@ -292,7 +293,8 @@ export class UciEngine {
       this.start();
       return;
     }
-    this.handleWorkerError("Stockfish превысил жёсткий предел времени поиска (" + Math.ceil(this.searchTimeoutMs / 1000) + " с) без bestmove.");
+    this.handleWorkerError("Stockfish превысил жёсткий предел времени поиска (" + Math.ceil(this.searchTimeoutMs / 1000) + " с) без bestmove.",
+      { kind: "search-timeout" });
   }
 
   clearSearchDeadline() {
@@ -337,7 +339,7 @@ export class UciEngine {
     this.watchdogToken = null;
   }
 
-  handleWorkerError(message) {
+  handleWorkerError(message, { kind = "worker-error" } = {}) {
     this.clearStartupWatchdog();
     this.clearWatchdog();
     this.clearSearchDeadline();
@@ -351,7 +353,8 @@ export class UciEngine {
     this.options.clear();
     this.pending = null;
     this.failure = message;
-    retry?.onError?.(message);
+    if (retry && kind === "search-timeout") retry.onTimeout?.(message);
+    else retry?.onError?.(message);
   }
 
   stop() {

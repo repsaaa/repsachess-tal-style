@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { canonicalPositionId } from "../src/core.js";
-import { AnalysisController } from "../src/analysisController.js";
+import { AnalysisController, retainStrongerSnapshot } from "../src/analysisController.js";
 
 const fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 const moves = ["e2e4", "d2d4", "g1f3", "c2c4", "b1c3", "g2g3", "e2e3", "d2d3", "b2b3", "g2g4"];
@@ -63,8 +63,9 @@ test("publishes best, second, and only safe creative lines sequentially by coher
 
   const refinement = controller.acceptProgressLines(linesAt(2, [3, 2, 1, 0]), 4);
   assert.equal(refinement.creative.uci, "c2c4", "complete candidate pool allows one lower-ranked safe refinement");
-  assert.equal(controller.acceptProgressLines(linesAt(2, [-10, -20, -30, -40]), 4), null, "later repeated rows at this depth cannot change the refined result");
-  assert.equal(controller.publishedSnapshot.best.cp, 3);
+  const sameDepthUpdate = controller.acceptProgressLines(linesAt(2, [-10, -20, -30, -40]), 4);
+  assert.equal(sameDepthUpdate.best.cp, -10, "a newer complete same-depth refinement is published");
+  assert.equal(controller.publishedSnapshot.best.cp, -10);
 
   const thirdDepthBest = controller.acceptProgressLines(linesAt(3).slice(0, 1), 4);
   assert.equal(thirdDepthBest, null, "the last coherent three-arrow set stays visible during the next iteration");
@@ -76,21 +77,57 @@ test("publishes best, second, and only safe creative lines sequentially by coher
   assert.equal(controller.acceptProgressLines(linesAt(2), 4), null, "lower depth is ignored");
 });
 
-test("finalizes a depth-five contiguous prefix when Stockfish returns fewer than requested lines", () => {
-  const controller = new AnalysisController({ fen, config: { profile: "quick", depth: 5, maxLoss: 50 }, targetDepth: 5 });
-  const prefix = linesAt(5).slice(0, 2);
+test("publishes same-depth Stockfish refinements from a newer line with the same rank", () => {
+  const controller = new AnalysisController({ fen, config: { maxLoss: 50 }, targetDepth: 10 });
+  const initial = controller.acceptProgressLines(linesAt(4).slice(0, 3), 10);
+  assert.equal(initial.best.cp, 40);
+  const refined = controller.acceptProgressLines(linesAt(4, [44, 35, 18]).slice(0, 3), 10);
+  assert.equal(refined.best.cp, 44);
+  assert.equal(refined.objectiveDepth, 4);
+  assert.equal(refined.candidates.every((line) => line.depth === 4), true);
+});
+
+test("hard search timeout fixes the last coherent recommendations as partial without claiming the target", () => {
+  const controller = new AnalysisController({ fen, config: { maxLoss: 50 }, targetDepth: 10 });
+  const visible = controller.acceptProgressLines(linesAt(8).slice(0, 3), 10);
+  assert.equal(visible.creative.uci, "g1f3");
+  const partial = controller.publishFinal({ reason: "hard-timeout" });
+  assert.equal(partial.partial, true);
+  assert.equal(partial.complete, false, "the partial snapshot is never labeled as a complete final analysis");
+  assert.equal(partial.targetReached, false);
+  assert.equal(partial.objectiveDepth, 8);
+  assert.equal(partial.best.uci, "e2e4");
+  assert.equal(partial.second.uci, "d2d4");
+  assert.equal(partial.creative.uci, "g1f3");
+  assert.equal(controller.acceptProgressLines(linesAt(10).slice(0, 3), 10), null,
+    "late messages cannot mutate a timed-out partial final");
+});
+
+test("hard timeout does not replace a retained deeper result for the same position and config", () => {
+  const prior = { positionId: "same", configKey: "same-config", objectiveDepth: 10, best: { uci: "e2e4" } };
+  const shallowPartial = { positionId: "same", configKey: "same-config", objectiveDepth: 7, best: { uci: "d2d4" } };
+  const equalDepthUpdate = { ...shallowPartial, objectiveDepth: 10 };
+  assert.equal(retainStrongerSnapshot(prior, shallowPartial, 10), prior);
+  assert.equal(retainStrongerSnapshot(prior, equalDepthUpdate, 10), equalDepthUpdate);
+  assert.equal(retainStrongerSnapshot(prior, { ...shallowPartial, positionId: "other" }, 10).positionId, "other");
+  assert.equal(retainStrongerSnapshot(prior, { ...shallowPartial, configKey: "changed" }, 10).configKey, "changed");
+});
+
+test("finalizes a depth-ten contiguous prefix when Stockfish returns fewer than requested lines", () => {
+  const controller = new AnalysisController({ fen, config: { profile: "quick", depth: 10, maxLoss: 50 }, targetDepth: 10 });
+  const prefix = linesAt(10).slice(0, 2);
   assert.equal(controller.acceptObjectiveSnapshot(prefix, 10, controller.analysisId, { allowPartial: true }), true);
   const final = controller.publishFinal();
-  assert.equal(final.objectiveDepth, 5);
+  assert.equal(final.objectiveDepth, 10);
   assert.equal(final.complete, true, "the fixed-depth search completed");
   assert.equal(final.completeMultiPv, false, "the engine provided a valid prefix, not every requested candidate");
   assert.equal(final.best.uci, "e2e4");
   assert.equal(final.second.uci, "d2d4");
   assert.equal(final.creative, null, "no third line means no fabricated creative recommendation");
-  assert.equal(controller.acceptProgressLines(linesAt(5), 10), null, "published final recommendations remain frozen");
+  assert.equal(controller.acceptProgressLines(linesAt(10), 10), null, "published final recommendations remain frozen");
 });
 
-test("creative line gets at most one refinement after all investigated candidates arrive", () => {
+test("creative line advances through safe ranks and still accepts later same-depth score updates", () => {
   const controller = new AnalysisController({ fen, config: { maxLoss: 50 }, targetDepth: 40 });
   const scores = [40, 38, 35, 33, 30, 27, 24, 20, 15, 12];
   const full = linesAt(8, scores);
@@ -106,7 +143,9 @@ test("creative line gets at most one refinement after all investigated candidate
   const refined = controller.acceptProgressLines(full, 10);
   assert.equal(refined.creative.multipv, 10);
   assert.equal(controller.creativeStageCount, 2);
-  assert.equal(controller.acceptProgressLines(full.map((line) => ({ ...line, cp: line.cp - 10 })), 10), null);
+  const scoreRefinement = controller.acceptProgressLines(full.map((line) => ({ ...line, cp: line.cp - 10 })), 10);
+  assert.equal(scoreRefinement.best.cp, 30);
+  assert.equal(scoreRefinement.objectiveDepth, 8);
   assert.equal(controller.publishedSnapshot.creative.multipv, 10);
 });
 
@@ -123,8 +162,8 @@ test("progress ignores mixed-depth, foreign, illegal and bound-only lines", () =
 
 test("rejects stale analysis identifiers on progress and final snapshots", () => {
   const controller = new AnalysisController({ fen, targetDepth: 40, analysisId: 7 });
-  assert.equal(controller.acceptProgressLines(linesAt(5), 4, 6), null);
-  assert.equal(controller.acceptProgressLines(linesAt(5).map((line) => ({ ...line, analysisId: 6 })), 4, 7), null);
+  assert.equal(controller.acceptProgressLines(linesAt(10), 4, 6), null);
+  assert.equal(controller.acceptProgressLines(linesAt(10).map((line) => ({ ...line, analysisId: 6 })), 4, 7), null);
   assert.equal(controller.progressDepth, 0);
   assert.equal(controller.acceptObjectiveSnapshot(linesAt(40), 4, 6), false);
   assert.equal(controller.acceptObjectiveSnapshot(linesAt(40).map((line) => ({ ...line, analysisId: 6 })), 4, 7), false);
@@ -234,27 +273,27 @@ test("analysis identity includes canonical position and engine configuration", (
   assert.equal(controller.matches({ fen: fen.replace(" 0 1", " 0 7"), config: { profile: "balanced", depth: 40 } }), true);
 });
 
-test("one-shot depth-five controller publishes one complete snapshot and freezes it", () => {
-  const controller = new AnalysisController({ fen, config: { profile: "quick", depth: 5, maxLoss: 50 }, targetDepth: 5 });
-  assert.equal(controller.acceptObjectiveSnapshot(linesAt(5), 4), true);
+test("depth-ten controller publishes one target snapshot and freezes it", () => {
+  const controller = new AnalysisController({ fen, config: { profile: "progressive", depth: 10, maxLoss: 50 }, targetDepth: 10 });
+  assert.equal(controller.acceptObjectiveSnapshot(linesAt(10), 4), true);
   const final = controller.publishFinal();
-  assert.equal(final.objectiveDepth, 5);
+  assert.equal(final.objectiveDepth, 10);
   assert.equal(final.targetReached, true);
   assert.equal(final.source, "stockfish");
-  assert.equal(controller.acceptProgressLines(linesAt(6), 4), null, "later updates cannot alter the published result");
+  assert.equal(controller.acceptProgressLines(linesAt(11), 4), null, "later updates cannot alter the published result");
   assert.equal(controller.publishFinal(), false);
   assert.equal(controller.finalResult, final);
 });
 
 test("cloud cache can finalize a validated complete set without waiting for local target depth", () => {
-  const controller = new AnalysisController({ fen, config: { profile: "quick", depth: 5, maxLoss: 50 }, targetDepth: 5 });
+  const controller = new AnalysisController({ fen, config: { profile: "quick", depth: 10, maxLoss: 50 }, targetDepth: 10 });
   assert.equal(controller.acceptObjectiveSnapshot(linesAt(2), 4), true);
   assert.equal(controller.publishFinal(), false, "local result cannot publish below target depth");
-  const cachedController = new AnalysisController({ fen, config: { profile: "quick", depth: 5, maxLoss: 50 }, targetDepth: 5 });
+  const cachedController = new AnalysisController({ fen, config: { profile: "quick", depth: 10, maxLoss: 50 }, targetDepth: 10 });
   assert.equal(cachedController.acceptObjectiveSnapshot(linesAt(2).slice(0, 3), 3), true);
   const final = cachedController.publishFinal({ reason: "cloud-cache" });
   assert.equal(final.objectiveDepth, 2);
   assert.equal(final.source, "lichess-cloud-eval");
-  assert.equal(final.targetReached, false, "a Cloud result does not claim the local depth-five target was run");
+  assert.equal(final.targetReached, false, "a Cloud result does not claim the local depth-ten target was run");
   assert.equal(final.creative?.uci, "g1f3");
 });

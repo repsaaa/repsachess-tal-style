@@ -75,28 +75,33 @@ test("UCI chooses the latest complete same-depth MultiPV snapshot", () => {
   }
 });
 
-test("fixed depth-five search streams contiguous prefixes, finalizes available lines, and then stops", () => {
+test("one go depth-ten search streams progressive lines, finalizes at bestmove, and then stops", () => {
   const runtime = installWorker();
   const engine = new UciEngine("stockfish.js");
   let finalLines = null;
   let partialCalls = 0;
   try {
-    engine.requestAnalysis({ fen: START, multipv: 3, depth: 5,
+    engine.requestAnalysis({ fen: START, multipv: 3, depth: 10,
       onUpdate: () => { partialCalls += 1; }, onComplete: (lines) => { finalLines = lines; } });
     const worker = runtime.workers[0];
     ready(engine, worker);
-    assert.ok(worker.commands.includes("go depth 5"));
-    worker.emit("info depth 5 multipv 1 score cp 40 pv e2e4 e7e5");
-    assert.deepEqual(finalLines, null, "depth-five best line is provisional until bestmove");
-    worker.emit("info depth 5 multipv 2 score cp 35 pv d2d4 d7d5");
-    assert.equal(finalLines, null, "a provisional prefix is not confused with a final callback");
-    worker.emit("info depth 5 multipv 3 score cp 30 pv g1f3 d7d5");
+    assert.deepEqual(worker.commands.filter((command) => command.startsWith("go depth ")), ["go depth 10"]);
+    worker.emit("info depth 1 multipv 1 score cp 40 pv e2e4 e7e5");
+    worker.emit("info depth 1 multipv 2 score cp 35 pv d2d4 d7d5");
+    worker.emit("info depth 1 multipv 3 score cp 30 pv g1f3 d7d5");
+    worker.emit("info depth 2 multipv 1 score cp 39 pv e2e4 c7c5");
+    worker.emit("info depth 2 multipv 2 score cp 34 pv d2d4 g8f6");
+    assert.deepEqual(finalLines, null, "progressive lines remain provisional until bestmove at the target depth");
+    worker.emit("info depth 10 multipv 1 score cp 38 pv e2e4 e7e5");
+    worker.emit("info depth 10 multipv 2 score cp 33 pv d2d4 d7d5");
+    assert.deepEqual(finalLines, null, "target-depth PV prefix is still provisional before bestmove");
+    worker.emit("info depth 10 multipv 3 score cp 28 pv g1f3 d7d5");
     worker.emit("bestmove e2e4");
-    assert.equal(partialCalls, 3, "UCI may stream internal rows to the caller");
-    assert.deepEqual(finalLines.map((line) => [line.depth, line.multipv]), [[5, 1], [5, 2], [5, 3]]);
+    assert.equal(partialCalls, 8, "UCI may stream validated same-depth PV prefixes to the caller");
+    assert.deepEqual(finalLines.map((line) => [line.depth, line.multipv]), [[10, 1], [10, 2], [10, 3]]);
     assert.equal(engine.active, null, "bestmove ends the only search");
-    worker.emit("info depth 6 multipv 1 score cp -200 pv d2d4 d7d5");
-    assert.equal(finalLines[0].depth, 5, "late engine output cannot change the completed snapshot");
+    worker.emit("info depth 11 multipv 1 score cp -200 pv d2d4 d7d5");
+    assert.equal(finalLines[0].depth, 10, "late engine output cannot change the completed snapshot");
     assert.equal(worker.commands.filter((command) => command.startsWith("go depth ")).length, 1);
   } finally {
     engine.terminate();
@@ -104,20 +109,20 @@ test("fixed depth-five search streams contiguous prefixes, finalizes available l
   }
 });
 
-test("UCI returns a valid depth-five prefix if Stockfish stops before every requested MultiPV row", () => {
+test("UCI returns a valid depth-ten prefix if Stockfish stops before every requested MultiPV row", () => {
   const runtime = installWorker();
   const engine = new UciEngine("stockfish.js");
   let finalLines = null;
   let error = "";
   try {
-    engine.requestAnalysis({ fen: START, multipv: 10, depth: 5,
+    engine.requestAnalysis({ fen: START, multipv: 10, depth: 10,
       onComplete: (lines) => { finalLines = lines; }, onError: (message) => { error = message; } });
     const worker = runtime.workers[0];
     ready(engine, worker);
-    worker.emit("info depth 5 multipv 1 score cp 40 pv e2e4 e7e5");
-    worker.emit("info depth 5 multipv 2 score cp 35 pv d2d4 d7d5");
+    worker.emit("info depth 10 multipv 1 score cp 40 pv e2e4 e7e5");
+    worker.emit("info depth 10 multipv 2 score cp 35 pv d2d4 d7d5");
     worker.emit("bestmove e2e4");
-    assert.deepEqual(finalLines.map((line) => [line.depth, line.multipv, line.uci]), [[5, 1, "e2e4"], [5, 2, "d2d4"]]);
+    assert.deepEqual(finalLines.map((line) => [line.depth, line.multipv, line.uci]), [[10, 1, "e2e4"], [10, 2, "d2d4"]]);
     assert.equal(error, "");
   } finally {
     engine.terminate();
