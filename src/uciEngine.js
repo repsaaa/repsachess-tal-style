@@ -137,13 +137,15 @@ export class UciEngine {
       onComplete,
       onError,
       onTimeout,
+      stopSent: false,
       depthSnapshots: new Map(),
       snapshotGeneration: 0
     };
     if (this.active) this.active.cancelled = true;
     this.pending = job;
     this.start();
-    if (this.active) {
+    if (this.active && !this.active.stopSent) {
+      this.active.stopSent = true;
       this.worker?.postMessage("stop");
     } else if (this.ready) {
       this.startPending();
@@ -195,10 +197,15 @@ export class UciEngine {
     if (line.startsWith("info ")) {
       const parsed = parseInfoLine(line);
       if (!parsed || !this.active || this.active.cancelled || !isLegalPrincipalVariation(this.active.fen, parsed.pv)) return;
-      let snapshot = this.active.depthSnapshots.get(parsed.depth);
+      let generations = this.active.depthSnapshots.get(parsed.depth);
+      if (!generations) {
+        generations = [];
+        this.active.depthSnapshots.set(parsed.depth, generations);
+      }
+      let snapshot = generations.at(-1);
       if (parsed.multipv === 1) {
         snapshot = { generation: ++this.active.snapshotGeneration, rows: new Map() };
-        this.active.depthSnapshots.set(parsed.depth, snapshot);
+        generations.push(snapshot);
       } else if (!snapshot) return;
       const previous = snapshot.rows.get(parsed.multipv);
       if (previous?.bound === null && parsed.bound !== null) return;
@@ -218,7 +225,6 @@ export class UciEngine {
       const completed = this.active;
       this.active = null;
       if (completed && !completed.cancelled) {
-        const snapshots = [...completed.depthSnapshots.entries()].sort((a, b) => a[0] - b[0]);
         const contiguousPrefix = (snapshot) => {
           const lines = [];
           for (let rank = 1; rank <= completed.expectedPvs; rank += 1) {
@@ -229,25 +235,50 @@ export class UciEngine {
           }
           return lines;
         };
-        const analyzedSnapshots = snapshots.map(([depth, snapshot]) => ({ depth, lines: contiguousPrefix(snapshot) }))
-          .filter((snapshot) => snapshot.lines.length > 0);
-        const targetSnapshot = analyzedSnapshots.find((snapshot) => snapshot.depth === completed.depth);
-        const completeSnapshot = analyzedSnapshots.filter((snapshot) => snapshot.lines.length === completed.expectedPvs).at(-1);
-        const finalSnapshot = targetSnapshot || completeSnapshot || analyzedSnapshots.at(-1);
-        const lines = finalSnapshot?.lines || [];
         const bestmove = line.slice("bestmove ".length).trim().split(/\s+/)[0];
         const legalUciMoves = new Set(new Chess(completed.fen).moves({ verbose: true }).map((move) => move.lan));
-        if (bestmove === "(none)" && legalUciMoves.size === 0 && lines.length === 0) completed.onComplete?.([]);
+        if (bestmove === "(none)" && legalUciMoves.size === 0) completed.onComplete?.([], { partial: false, terminal: true });
         else if (bestmove === "(none)" || !legalUciMoves.has(bestmove.toLowerCase()) ||
             (completed.rootMoves.length && !completed.rootMoves.includes(bestmove.toLowerCase())) ||
-            lines.some((candidate) => !isLegalPrincipalVariation(completed.fen, candidate.pv) ||
-              !legalUciMoves.has(candidate.uci.toLowerCase()) ||
-              (completed.rootMoves.length && !completed.rootMoves.includes(candidate.uci.toLowerCase())))) {
+            [...completed.depthSnapshots.values()].flatMap((generations) => generations)
+              .flatMap((snapshot) => [...snapshot.rows.values()])
+              .some((candidate) => !isLegalPrincipalVariation(completed.fen, candidate.pv) ||
+                !legalUciMoves.has(candidate.uci.toLowerCase()) ||
+                (completed.rootMoves.length && !completed.rootMoves.includes(candidate.uci.toLowerCase())))) {
           completed.onError?.("Stockfish вернул нелегальный ход в principal variation для этой позиции.");
-        } else if (lines.length && bestmove.toLowerCase() !== lines[0].uci.toLowerCase()) {
-          completed.onError?.("Результат Stockfish не совпал с завершённым MultiPV-снимком.");
-        } else if (lines.length > 0) completed.onComplete?.(lines);
-        else completed.onError?.("Stockfish не вернул ни одной валидной линии для этой позиции.");
+        } else {
+          const targetGenerations = completed.depthSnapshots.get(completed.depth) || [];
+          const newest = targetGenerations.at(-1);
+          const newestLines = newest ? contiguousPrefix(newest) : [];
+          let finalSnapshot = newest && newestLines.length === completed.expectedPvs &&
+            newestLines[0]?.uci?.toLowerCase() === bestmove.toLowerCase()
+            ? { snapshot: newest, lines: newestLines }
+            : null;
+          if (!finalSnapshot && newest && newestLines.length < completed.expectedPvs) {
+            const previousComplete = targetGenerations.slice(0, -1).reverse().map((snapshot) => ({
+              snapshot,
+              lines: contiguousPrefix(snapshot)
+            })).find(({ lines }) => lines.length === completed.expectedPvs);
+            if (previousComplete?.lines[0]?.uci?.toLowerCase() === bestmove.toLowerCase()) {
+              finalSnapshot = previousComplete;
+            }
+          }
+          if (finalSnapshot) {
+            completed.onComplete?.(finalSnapshot.lines, {
+              partial: false,
+              completeMultiPv: true,
+              generation: finalSnapshot.snapshot.generation,
+              bestmove: bestmove.toLowerCase()
+            });
+          } else {
+            completed.onComplete?.([], {
+              partial: true,
+              reason: "incomplete-multipv",
+              depth: completed.depth,
+              bestmove: bestmove.toLowerCase()
+            });
+          }
+        }
       }
       this.startPending();
     }
@@ -384,7 +415,10 @@ export class UciEngine {
     this.pending = null;
     if (this.active) {
       this.active.cancelled = true;
-      this.worker?.postMessage("stop");
+      if (!this.active.stopSent) {
+        this.active.stopSent = true;
+        this.worker?.postMessage("stop");
+      }
     }
   }
 

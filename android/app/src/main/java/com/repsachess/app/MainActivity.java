@@ -50,7 +50,7 @@ public final class MainActivity extends Activity {
         WebView view = new WebView(this);
         webView = view;
         WebSettings settings = view.getSettings();
-        settings.setUserAgentString(settings.getUserAgentString() + " repsachess/0.2.21" +
+        settings.setUserAgentString(settings.getUserAgentString() + " repsachess/0.2.22" +
                 " (+https://github.com/repsaaa/repsachess-tal-style)");
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);

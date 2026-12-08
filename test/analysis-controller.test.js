@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { canonicalPositionId, isCandidateSafe } from "../src/core.js";
+import { canonicalPositionId, isCandidateSafe, isSecondMoveWithinThreshold } from "../src/core.js";
 import { AnalysisController, retainStrongerSnapshot, resolveSearchTimeoutResult } from "../src/analysisController.js";
 
 const fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
@@ -111,6 +111,25 @@ test("keeps the previous complete recommendation while a new MultiPV generation 
   assert.equal(refreshed.second.uci, "d2d4");
 });
 
+test("bestmove with incomplete target generation preserves the last coherent set as partial", () => {
+  const controller = new AnalysisController({ fen, config: { maxLoss: 100 }, targetDepth: 10 });
+  const firstGeneration = linesAt(10).slice(0, 3).map((line) => ({ ...line, snapshotGeneration: 1 }));
+  const displayed = controller.acceptProgressLines(firstGeneration, 10);
+  assert.ok(displayed?.second && displayed?.creative);
+
+  const newerPv1 = { ...linesAt(10, [60, 55, 50])[0], snapshotGeneration: 2 };
+  assert.equal(controller.acceptProgressLines([newerPv1], 10), null,
+    "a lone later PV1 cannot replace the previously published coherent recommendation");
+  const partial = controller.publishFinal({ reason: "incomplete-multipv" });
+  assert.equal(partial.partial, true);
+  assert.equal(partial.complete, false);
+  assert.equal(partial.targetReached, true, "the engine reached target depth even though the last packet was incomplete");
+  assert.deepEqual(partial.candidates.map((line) => line.snapshotGeneration), [1, 1, 1]);
+  assert.equal(partial.best.uci, displayed.best.uci);
+  assert.equal(partial.second.uci, displayed.second.uci);
+  assert.equal(partial.creative.uci, displayed.creative.uci);
+});
+
 test("rejects inverted Stockfish rank scores without replacing the prior visible pair", () => {
   const controller = new AnalysisController({ fen, targetDepth: 40 });
   const visible = controller.acceptProgressLines(linesAt(5).slice(0, 2), 4);
@@ -128,8 +147,8 @@ test("second and creative recommendations honor the 1.00-pawn boundary in contro
 
   const outsideLimit = new AnalysisController({ fen, config: { maxLoss: 100 }, targetDepth: 40 });
   const rejected = outsideLimit.acceptProgressLines(linesAt(5, [200, 99, 99]), 10);
-  assert.equal(isCandidateSafe(rejected.best, rejected.second, 100), false,
-    "the objective second line remains available for analysis, but the UI safety predicate hides it above the limit");
+  assert.equal(isSecondMoveWithinThreshold(rejected.best, rejected.second, 100), false,
+    "the objective second line remains available for analysis, but UI hides it above the cp limit");
   assert.equal(rejected.creative, null);
 });
 

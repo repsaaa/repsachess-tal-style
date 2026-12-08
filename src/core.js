@@ -220,6 +220,14 @@ export function evaluationSafetyLimit(best, maxLoss = 100) {
   return Math.min(100, Math.max(0, Number(maxLoss) || 0));
 }
 
+/** For cp/cp PV2, use the configured pawn threshold only. Mate scores keep outcome checks. */
+export function isSecondMoveWithinThreshold(best, second, maxLoss = 100) {
+  if (!best || !second || best.bound != null || second.bound != null) return false;
+  if (best.mate != null || second.mate != null) return isCandidateSafe(best, second, maxLoss);
+  if (!isFiniteScore(best.cp) || !isFiniteScore(second.cp)) return false;
+  return evaluationLoss(best, second) <= evaluationSafetyLimit(best, maxLoss);
+}
+
 function expectedScore(wdl) {
   if (!Array.isArray(wdl) || wdl.length !== 3) return null;
   const values = wdl.map(Number);

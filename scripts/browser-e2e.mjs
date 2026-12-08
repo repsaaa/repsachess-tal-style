@@ -40,11 +40,11 @@ const installFakeWorker = () => {
       if (message === "stop") queueMicrotask(() => this.emit("bestmove (none)"));
     }
     moves() { return this.fen.split(" ")[1] === "b" ? black : starts; }
-    emitLine(depth, rank, cp = 40 - rank * 2) {
+    emitLine(depth, rank, cp = 40 - rank * 2, wdl = [400, 400, 200]) {
       const move = this.depthMoves?.[depth]?.[rank - 1] || this.moves()[rank - 1];
       const reply = this.fen.split(" ")[1] === "b" ? "g1f3" : black[0];
       this.emit("info depth " + depth + " seldepth " + (depth + 1) + " multipv " + rank +
-        " score cp " + cp + " wdl 400 400 200 pv " + move + " " + reply);
+        " score cp " + cp + " wdl " + wdl.join(" ") + " pv " + move + " " + reply);
     }
     emitSnapshot(depth, count = 10) { for (let rank = 1; rank <= count; rank += 1) this.emitLine(depth, rank); }
     finish(bestmove = this.moves()[0]) { this.emit("bestmove " + bestmove); }
@@ -104,7 +104,24 @@ try {
     });
     await page.waitForFunction(() => document.querySelector("#best-eval")?.textContent.includes("+2.00"));
     assert.equal(await page.locator("#second-slot .second-item").count(), 0, "gray move is hidden above a 1.00-pawn loss");
+    assert.equal(await page.locator(".move-arrow.arrow-second").count(), 0, "gray arrow follows the same above-limit rule");
     assert.equal(await page.locator("#creative-slot .recommendation-item").count(), 0, "purple move is rejected above the 1.00-pawn limit");
+    await context.close();
+  }
+
+  // The gray PV2 uses the 1.00-pawn threshold even when WDL differs sharply.
+  {
+    const { context, page } = await openPage({ width: 390, height: 844 }, { cloud: false, localSearch: false });
+    await page.waitForFunction(() => window.__fakeStockfish.workers.at(-1).go.length > 0);
+    await page.evaluate(() => {
+      const worker = window.__fakeStockfish.workers.at(-1);
+      worker.emitLine(10, 1, 120, [800, 150, 50]);
+      worker.emitLine(10, 2, 21, [600, 150, 250]);
+    });
+    await page.waitForFunction(() => document.querySelector("#second-slot .second-item"));
+    await page.waitForFunction(() => document.querySelector(".move-arrow.arrow-second"));
+    assert.equal(await page.locator("#second-slot .recommendation-move").innerText(), "d4",
+      "PV2 remains visible at 0.99 cp pawn loss despite a 20 point expected-WDL drop");
     await context.close();
   }
   {
@@ -117,6 +134,7 @@ try {
     });
     await page.waitForFunction(() => document.querySelector("#creative-slot .recommendation-item"));
     assert.equal(await page.locator("#second-slot .second-item").count(), 1, "gray move is shown at the 1.00-pawn boundary");
+    assert.equal(await page.locator(".move-arrow.arrow-second").count(), 1, "gray arrow is also shown at the 1.00-pawn boundary");
     assert.equal(await page.locator("#creative-slot .recommendation-item").count(), 1, "purple move is shown at the 1.00-pawn boundary");
     await context.close();
   }
@@ -246,7 +264,11 @@ try {
     await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emitLine(10, 3));
     await page.waitForFunction(() => document.querySelector(".move-arrow.arrow-creative"));
     assert.match(await page.locator("#eval-state").innerText(), /Предварительно/);
-    await page.evaluate(() => window.__fakeStockfish.workers.at(-1).finish());
+    await page.evaluate(() => {
+      const worker = window.__fakeStockfish.workers.at(-1);
+      worker.emitSnapshot(10, 10);
+      worker.finish();
+    });
     await page.waitForFunction(() => !document.querySelector("#eval-state")?.textContent.includes("Предварительно"));
     const finalMoves = await page.locator("#best-move, #second-slot .recommendation-move, #creative-slot .recommendation-move").allTextContents();
     await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emitLine(10, 4));
@@ -274,11 +296,44 @@ try {
     await page.evaluate(() => {
       const worker = window.__fakeStockfish.workers.at(-1);
       worker.depthMoves = { 10: ["c2c4", "b1c3", "g2g3"] };
-      worker.emitLine(10, 1); worker.emitLine(10, 2); worker.emitLine(10, 3);
+      worker.emitSnapshot(10, 10);
     });
     await page.waitForFunction(() => document.querySelector("#best-move")?.textContent === "c4");
     await page.evaluate(() => window.__fakeStockfish.workers.at(-1).finish("c2c4"));
     await page.waitForFunction(() => !document.querySelector("#eval-state")?.textContent.includes("Предварительно"));
+    await context.close();
+  }
+
+  // The Analysis Board has a working FEN import modal separate from Board Editor.
+  {
+    const { context, page, cloudRequests } = await openPage({ width: 390, height: 844 }, { cloud: false, localSearch: false });
+    await page.waitForFunction(() => window.__fakeStockfish.workers.at(-1).go.length > 0);
+    const searchesBefore = await page.evaluate(() => window.__fakeStockfish.workers.reduce((sum, worker) => sum + worker.go.length, 0));
+    await page.locator(".board-controls [data-action='import-fen']").click();
+    await page.getByRole("dialog", { name: "Ввести FEN" }).waitFor();
+    await page.locator("#analysis-fen-input").fill("not a fen");
+    await page.getByRole("button", { name: "Применить позицию" }).click();
+    await page.getByRole("alert").waitFor();
+    assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.reduce((sum, worker) => sum + worker.go.length, 0)), searchesBefore,
+      "invalid FEN does not start a search");
+    await page.locator("#analysis-fen-input").fill("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1");
+    await page.getByRole("button", { name: "Применить позицию" }).click();
+    await page.waitForFunction((count) => window.__fakeStockfish.workers.reduce((sum, worker) => sum + worker.go.length, 0) > count, searchesBefore);
+    assert.equal(await page.locator(".turn-indicator").innerText(), "Ход чёрных");
+    assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.at(-1).fen),
+      "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1",
+      "the imported exact FEN reaches the UCI engine");
+    assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.reduce((sum, worker) => sum + worker.go.length, 0)), searchesBefore + 1,
+      "valid import schedules exactly one new search");
+    await page.evaluate(() => { const worker = window.__fakeStockfish.workers.at(-1); worker.emitSnapshot(10, 10); worker.finish(); });
+    await page.waitForFunction(() => document.querySelector("#best-move")?.textContent === "d5");
+    const completedSearches = await page.evaluate(() => window.__fakeStockfish.workers.reduce((sum, worker) => sum + worker.go.length, 0));
+    await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emitSnapshot(12, 10));
+    assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.reduce((sum, worker) => sum + worker.go.length, 0)), completedSearches,
+      "the imported position's recommendations stay frozen after bestmove");
+    assert.equal(cloudRequests.length, 0, "FEN import starts local analysis only");
+    assert.equal(await page.locator(".editor-screen #analysis-fen-input").count(), 0,
+      "the FEN input is not part of Board Editor");
     await context.close();
   }
 

@@ -205,8 +205,9 @@ export class AnalysisController {
 
   publishFinal({ reason = "target-reached" } = {}) {
     if (this.finalResult || this.status === "completed" || this.status === "error") return false;
-    const partial = (reason === "hard-timeout" || (reason === "manual-stop" && this.manuallyStopped)) &&
-      this.objectiveDepth < this.targetDepth;
+    const incompleteMultiPv = reason === "incomplete-multipv";
+    const partial = incompleteMultiPv || ((reason === "hard-timeout" || (reason === "manual-stop" && this.manuallyStopped)) &&
+      this.objectiveDepth < this.targetDepth);
     const finalSnapshot = this.objectiveSnapshot;
     if (partial) {
       if (!this.progressSnapshot?.candidates?.length && !this.progressSnapshot?.length) return false;
@@ -244,7 +245,7 @@ export class AnalysisController {
       completeMultiPv: this.objectiveSnapshotComplete,
       reason,
       partial,
-      targetReached: finalDepth >= this.targetDepth,
+      targetReached: incompleteMultiPv ? this.objectiveCurrentDepth >= this.targetDepth : finalDepth >= this.targetDepth,
       publishedAt: Date.now()
     });
     this.publishedSnapshot = this.finalResult;

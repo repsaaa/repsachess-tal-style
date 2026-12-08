@@ -8,9 +8,11 @@ test("Board Editor is built from board controls and has no FEN import or copy wo
   const [main, editor] = await Promise.all([read("../src/main.js"), read("../src/editor.js")]);
   const markup = main.slice(main.indexOf("function editorMarkup()"), main.indexOf("function settingsMarkup()"));
   assert.doesNotMatch(markup, /editor-fen|load-fen|copy-fen|Загрузить FEN|Копировать FEN/);
-  assert.doesNotMatch(main, /loadEditorFen|syncEditorFenField|fenDraft/);
-  assert.doesNotMatch(editor, /fenDraft/);
+  assert.doesNotMatch(editor, /fenDraft|FEN/);
   assert.match(main, /data-action="import-fen"/, "main Analysis Board keeps its independent FEN entry point");
+  assert.match(main, /data-action="apply-fen"/, "Analysis Board FEN modal applies an imported position");
+  assert.match(main, /validatePositionFen\(text\)/, "FEN is validated before replacing the current position");
+  assert.match(main, /id="analysis-fen-input"/, "FEN entry remains separate from the Board Editor");
   assert.match(markup, /data-action="analyze-position"/, "the edited board can still be applied");
 });
 

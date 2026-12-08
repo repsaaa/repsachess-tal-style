@@ -10,6 +10,8 @@ import {
   getPositionOutcome,
   isCandidateSafe,
   isCompleteMultiPvSnapshot,
+  isOrderedMultiPvPrefix,
+  isSecondMoveWithinThreshold,
   isValidMultiPvPrefix,
   positionFromEditor,
   readPrincipalVariation,
@@ -84,6 +86,8 @@ let state = {
   backgroundPaused: false,
   arrowVisibility: { best: true, second: true, creative: true },
   modal: null,
+  fenDraft: "",
+  fenImportError: "",
   editor: null,
   pendingPromotion: null,
   menuOpen: false
@@ -310,8 +314,14 @@ function arrowSvgContent() {
 }
 
 function visibleSecondCandidate(result = displayResult()) {
-  return result?.best && result?.second?.uci && isCandidateSafe(result.best, result.second, state.maxLoss)
-    ? result.second : null;
+  const candidates = result?.candidates;
+  if (!result?.best?.uci || !result?.second?.uci || !Array.isArray(candidates) || candidates.length < 2 ||
+      candidates[0]?.uci !== result.best.uci || candidates[1]?.uci !== result.second.uci) return null;
+  const pair = candidates.slice(0, 2);
+  const expectedPvs = Math.max(2, Number(result.expectedPvs) || candidates.length);
+  if (!isValidMultiPvPrefix(pair, expectedPvs, result.positionId, analysisFen()) ||
+      !isOrderedMultiPvPrefix(pair) || !isSecondMoveWithinThreshold(result.best, result.second, state.maxLoss)) return null;
+  return result.second;
 }
 
 function arrowSvg() {
@@ -441,7 +451,7 @@ function secondRecommendationMarkup() {
   const continuation = principalVariationText(second);
   return '<div class="recommendation-item second-item"><span class="recommendation-label"><span class="legend-dot gray-dot"></span>Второй ход</span>' +
     '<strong class="recommendation-move">' + escapeHtml(moveSan(analysisFen(), second.uci)) + "</strong>" +
-    '<span class="recommendation-eval">' + escapeHtml(formatSideToMoveEvaluation(second)) + " · " + evaluationSourceLabel(result) + "</span>" +
+    '<span class="recommendation-eval">' + escapeHtml(formatSideToMoveEvaluation(second)) + ' · сторона хода · ' + evaluationSourceLabel(result) + "</span>" +
     (continuation ? '<span class="recommendation-line" aria-label="Линия второго хода">' + escapeHtml(continuation) + "</span>" : "") + "</div>";
 }
 
@@ -458,7 +468,7 @@ function creativeRecommendationMarkup() {
     "Творческий ход</span>" +
     '<strong class="recommendation-move">' + escapeHtml(move) + "</strong>" +
     '<span class="recommendation-eval">' + escapeHtml(formatSideToMoveEvaluation(candidate)) +
-    " · " + evaluationSourceLabel(result) + "</span>" +
+    ' · сторона хода · ' + evaluationSourceLabel(result) + "</span>" +
     (continuation ? '<span class="recommendation-line" aria-label="Линия творческого хода">' + escapeHtml(continuation) + "</span>" : "") + "</div>";
 }
 
@@ -478,7 +488,7 @@ function editorAnalysisMarkup() {
     (result ? evaluationBarHasWdl(result.best, turn) ? "Шкала WDL" : "Шкала нейтральная · WDL нет" : "Ожидаем расчёт") + "</span></div>" +
     '<div class="recommendation-item best-item"><span class="recommendation-label"><span class="legend-dot blue-dot"></span>Лучший ход</span>' +
     '<strong class="recommendation-move" id="editor-best-move">' + escapeHtml(result?.best?.uci ? moveSan(analysisFen(), result.best.uci) : "—") + "</strong>" +
-    '<span class="recommendation-eval" id="editor-best-eval">' + escapeHtml(formatSideToMoveEvaluation(result?.best)) + " · " + evaluationSourceLabel(result) + "</span>" +
+    '<span class="recommendation-eval" id="editor-best-eval">' + escapeHtml(formatSideToMoveEvaluation(result?.best)) + ' · сторона хода · ' + evaluationSourceLabel(result) + "</span>" +
     '<span class="recommendation-line" id="editor-best-line">' + escapeHtml(principalVariationText(result?.best)) + "</span></div>" +
     '<div id="editor-second-slot">' + secondRecommendationMarkup() + "</div>" +
     '<div id="editor-creative-slot">' + creativeRecommendationMarkup() + "</div></section>";
@@ -538,6 +548,8 @@ function updateCloudEvalSlot() {
 
 function engineWaitingMarkup() {
   const result = displayResult();
+  if (result?.partial && result.reason === "incomplete-multipv") return '<div class="engine-waiting partial-result" role="status">Поиск достиг ' +
+    ANALYSIS_TARGET_DEPTH + ' ply, но итоговый MultiPV неполон · сохранён последний согласованный результат</div>';
   if (result?.partial) return '<div class="engine-waiting partial-result" role="status">Цель глубины ' +
     ANALYSIS_TARGET_DEPTH + ' ply не достигнута · показан частичный результат</div>';
   if (state.finalResult?.partial && /Целевая глубина не достигнута/.test(state.engineStatus)) {
@@ -602,13 +614,13 @@ function renderEngineViews() {
   const bestMove = rootElement.querySelector("#best-move");
   if (bestMove) bestMove.textContent = result?.best?.uci ? moveSan(analysisFen(), result.best.uci) : "—";
   const bestEval = rootElement.querySelector("#best-eval");
-  if (bestEval) bestEval.textContent = (result ? formatSideToMoveEvaluation(result.best) : "—") + " · " + evaluationSourceLabel(result);
+  if (bestEval) bestEval.textContent = (result ? formatSideToMoveEvaluation(result.best) : "—") + " · сторона хода · " + evaluationSourceLabel(result);
   const bestLine = rootElement.querySelector("#best-line");
   if (bestLine) bestLine.textContent = principalVariationText(result?.best);
   const editorBestMove = rootElement.querySelector("#editor-best-move");
   if (editorBestMove) editorBestMove.textContent = result?.best?.uci ? moveSan(analysisFen(), result.best.uci) : "—";
   const editorBestEval = rootElement.querySelector("#editor-best-eval");
-  if (editorBestEval) editorBestEval.textContent = (result ? formatSideToMoveEvaluation(result.best) : "—") + " · " + evaluationSourceLabel(result);
+  if (editorBestEval) editorBestEval.textContent = (result ? formatSideToMoveEvaluation(result.best) : "—") + " · сторона хода · " + evaluationSourceLabel(result);
   const editorBestLine = rootElement.querySelector("#editor-best-line");
   if (editorBestLine) editorBestLine.textContent = principalVariationText(result?.best);
   const secondSlot = rootElement.querySelector("#second-slot");
@@ -725,7 +737,19 @@ function modalMarkup() {
   if (state.pendingPromotion) return promotionMarkup();
   if (state.modal === "editor" && state.editor) return editorMarkup();
   if (state.modal === "settings") return settingsMarkup();
+  if (state.modal === "fen-import") return fenImportMarkup();
   return "";
+}
+
+function fenImportMarkup() {
+  return '<div class="modal-backdrop fen-import-backdrop"><section class="modal fen-import-modal" role="dialog" aria-modal="true" aria-labelledby="fen-import-title">' +
+    '<div class="modal-heading"><div><p class="eyebrow">АНАЛИЗ ПОЗИЦИИ</p><h2 id="fen-import-title">Ввести FEN</h2></div>' +
+    '<button class="icon-button" data-action="close-modal" aria-label="Закрыть">×</button></div>' +
+    '<label class="fen-import-label" for="analysis-fen-input">Полная запись позиции</label>' +
+    '<textarea id="analysis-fen-input" rows="3" spellcheck="false" autocomplete="off" autocapitalize="off">' + escapeHtml(state.fenDraft) + '</textarea>' +
+    (state.fenImportError ? '<p class="inline-error" role="alert">' + escapeHtml(state.fenImportError) + '</p>' : "") +
+    '<div class="modal-actions"><button class="subtle-button" data-action="close-modal">Отмена</button>' +
+    '<button class="primary-button" data-action="apply-fen">Применить позицию</button></div></section></div>';
 }
 
 function renderBoardOnly() {
@@ -813,7 +837,7 @@ function render() {
     '<aside class="analysis-column"><section class="recommendation-card"><div class="panel-heading"><div><p class="eyebrow">РЕКОМЕНДАЦИИ</p><h2>Подсказки</h2></div><button class="icon-button compact" data-action="open-settings" title="Настройки">⚙</button></div>',
     '<div class="recommendation-item best-item"><span class="recommendation-label"><span class="legend-dot blue-dot"></span>Лучший ход</span>',
     '<strong class="recommendation-move" id="best-move">' + escapeHtml(state.best ? moveSan(currentFen(), state.best.uci) : "—") + '</strong>',
-    '<span class="recommendation-eval" id="best-eval">' + escapeHtml(formatSideToMoveEvaluation(state.best)) + " · " + evaluationSourceLabel(result) + "</span>" + bestContinuationMarkup(result) + "</div>",
+    '<span class="recommendation-eval" id="best-eval">' + escapeHtml(formatSideToMoveEvaluation(state.best)) + ' · сторона хода · ' + evaluationSourceLabel(result) + "</span>" + bestContinuationMarkup(result) + "</div>",
     '<div id="engine-wait-slot">' + engineWaitingMarkup() + "</div>",
     '<div id="second-slot">' + secondRecommendationMarkup() + "</div>",
     '<div id="creative-slot">' + creativeRecommendationMarkup() + "</div>",
@@ -991,10 +1015,19 @@ function analyzeCurrent() {
         if (snapshot.creative) markStartupOnce("first-valid-pv-1-to-3");
         if (snapshot.creative && snapshot.best && snapshot.second) markStartupOnce("first-safe-three-recommendations");
       },
-      onComplete: (lines) => {
+      onComplete: (lines, completion = {}) => {
         if (!isCurrentAnalysis() || cloudWon) return;
+        if (completion.partial) {
+          const partial = publishFinalResult("incomplete-multipv");
+          state.engineStatus = partial
+            ? "Поиск завершён · итоговый MultiPV неполон · сохранён последний согласованный результат"
+            : "Поиск достиг цели, но согласованный MultiPV не получен";
+          renderEngineViews();
+          if (partial) markStartupOnce("analysis-complete");
+          return;
+        }
         localLinePublished = true;
-        if (!acceptCandidateSnapshot(lines, fen, expectedPvs, analysisId, { allowPartial: true }) || !publishFinalResult()) {
+        if (!acceptCandidateSnapshot(lines, fen, expectedPvs, analysisId) || !publishFinalResult()) {
           state.analysisController?.fail("Stockfish не вернул валидный префикс линий на целевой глубине " + ANALYSIS_TARGET_DEPTH + " ply.");
           state.engineStatus = "Ошибка Stockfish";
           renderEngineViews();
@@ -1221,9 +1254,17 @@ function scheduleEditorPreview(delay = 280) {
         activeEditor.status = "Предварительные линии Stockfish";
         renderEngineViews();
       },
-      onComplete: (lines) => {
+      onComplete: (lines, completion = {}) => {
         if (!isCurrent()) return;
-        if (!acceptCandidateSnapshot(lines, fen, candidatePvs, analysisId, { allowPartial: true }) || !publishFinalResult()) {
+        if (completion.partial) {
+          const partial = publishFinalResult("incomplete-multipv");
+          activeEditor.status = partial
+            ? "Поиск достиг 10 ply, MultiPV неполон · сохранены согласованные линии"
+            : "Поиск завершён · согласованный MultiPV не получен";
+          renderEngineViews();
+          return;
+        }
+        if (!acceptCandidateSnapshot(lines, fen, candidatePvs, analysisId) || !publishFinalResult()) {
           state.analysisController?.fail("Stockfish не вернул валидный префикс линий на целевой глубине " + ANALYSIS_TARGET_DEPTH + " ply.");
           activeEditor.status = "Ошибка расчёта Stockfish";
           renderEngineViews();
@@ -1516,7 +1557,27 @@ function handleAction(action) {
   }
   if (action === "import-fen") {
     state.menuOpen = false;
-    openEditor();
+    state.fenDraft = currentFen();
+    state.fenImportError = "";
+    state.modal = "fen-import";
+    return render();
+  }
+  if (action === "apply-fen") {
+    const text = rootElement.querySelector("#analysis-fen-input")?.value ?? state.fenDraft;
+    state.fenDraft = text;
+    try {
+      const imported = validatePositionFen(text);
+      state.root = createNode(imported.fen());
+      state.current = state.root;
+      state.selectedSquare = null;
+      state.pendingPromotion = null;
+      state.modal = null;
+      state.fenImportError = "";
+      renderThenAnalyze({ force: true });
+    } catch (error) {
+      state.fenImportError = error.message || "Некорректная запись FEN.";
+      render();
+    }
     return;
   }
   if (action === "first") return navigateTo(state.root);

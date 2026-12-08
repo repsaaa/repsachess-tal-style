@@ -16,6 +16,7 @@ import {
   isCompleteMultiPvSnapshot,
   isValidMultiPvPrefix,
   isCandidateSafe,
+  isSecondMoveWithinThreshold,
   positionFromEditor,
   readPrincipalVariation,
   selectStockfishAlternative,
@@ -220,6 +221,26 @@ test("configured centipawn loss limit supports up to one pawn in near-equal posi
     "a gap greater than 1.00 pawn remains unsafe");
 });
 
+test("PV2 uses only the configured centipawn limit while creative safety keeps WDL checks", () => {
+  const best = { cp: 120, mate: null, wdl: [800, 150, 50] };
+  const underLimitLargeWdlDrop = { cp: 21, mate: null, wdl: [600, 150, 250] };
+  assert.equal(isSecondMoveWithinThreshold(best, underLimitLargeWdlDrop, 100), true,
+    "PV2 remains visible when cp loss is 0.99 even though WDL falls by more than five points");
+  assert.equal(isCandidateSafe(best, underLimitLargeWdlDrop, 100), false,
+    "creative candidates retain the existing WDL safety guard");
+  assert.equal(isSecondMoveWithinThreshold(best, { ...underLimitLargeWdlDrop, cp: 20 }, 100), true,
+    "exactly 1.00 pawn is included");
+  assert.equal(isSecondMoveWithinThreshold(best, { ...underLimitLargeWdlDrop, cp: 19 }, 100), false,
+    "more than 1.00 pawn is excluded");
+  assert.equal(isSecondMoveWithinThreshold({ mate: 3, cp: null, wdl: [700, 200, 100] },
+    { mate: 5, cp: null, wdl: [680, 200, 120] }, 100), true,
+    "same-outcome mate scores are checked as mates, never converted into centipawns");
+  assert.equal(isSecondMoveWithinThreshold({ mate: 3, cp: null }, { cp: 10, mate: null }, 100), false,
+    "mixed mate/cp scores without comparable WDL are not shown as a pawn comparison");
+  assert.equal(isSecondMoveWithinThreshold({ mate: 3, cp: null }, { mate: -1, cp: null }, 100), false,
+    "a forced win and forced loss are not presented as a safe pair");
+});
+
 test("WDL reduces the safety allowance when both lines have probabilities", () => {
   const best = { cp: 80, mate: null, wdl: [500, 300, 200] };
   const withinGuard = { cp: 50, mate: null, wdl: [450, 300, 250] };
@@ -252,11 +273,11 @@ test("finishes MultiPV from one common completed depth instead of mixing partial
     engine.handleLine("option name Hash type spin default 16 min 1 max 1024");
     engine.handleLine("uciok");
     engine.handleLine("readyok");
-    engine.handleLine("info depth 14 multipv 1 score cp 20 pv e2e4 e7e5");
-    engine.handleLine("info depth 14 multipv 2 score cp 15 pv d2d4 d7d5");
-    engine.handleLine("info depth 15 multipv 1 score cp 24 pv e2e4 e7e5");
+    engine.handleLine("info depth 20 multipv 1 score cp 20 pv e2e4 e7e5");
+    engine.handleLine("info depth 20 multipv 2 score cp 15 pv d2d4 d7d5");
+    engine.handleLine("info depth 19 multipv 1 score cp 24 pv e2e4 e7e5");
     engine.handleLine("bestmove e2e4");
-    assert.deepEqual(completed.map((line) => [line.depth, line.multipv]), [[14, 1], [14, 2]]);
+    assert.deepEqual(completed.map((line) => [line.depth, line.multipv]), [[20, 1], [20, 2]]);
   } finally {
     engine.terminate();
     globalThis.Worker = originalWorker;

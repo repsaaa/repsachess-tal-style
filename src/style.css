@@ -161,6 +161,11 @@ button { color: inherit; }
 .modal { width: min(520px, 100%); max-height: calc(100dvh - 32px); overflow: auto; padding: 20px; border: 1px solid #ffffff24; border-radius: 14px; background: var(--panel); box-shadow: 0 24px 70px #0009; }
 .modal-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
 .modal-heading h2, .promotion-modal h2 { margin: 0; font-size: 20px; letter-spacing: -.5px; }
+.fen-import-modal { display: grid; gap: 10px; }
+.fen-import-label { color: var(--muted); font-size: 11px; }
+.fen-import-modal textarea { width: 100%; min-height: 82px; resize: vertical; padding: 10px; border: 1px solid #ffffff24; border-radius: 8px; outline: 0; background: var(--panel-soft); color: var(--text); font: 12px/1.5 ui-monospace, monospace; }
+.fen-import-modal textarea:focus { border-color: #4ba5ff99; }
+.modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 .setting-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 15px; }
 .setting-row div { display: grid; gap: 4px; }
 .setting-row strong { color: var(--text); font-size: 12px; }
