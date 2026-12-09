@@ -11,7 +11,7 @@ const electronMain = await readFile(new URL("../electron/main.cjs", import.meta.
 const packageJson = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
 const { isAllowedAppRequest } = createRequire(import.meta.url)("../electron/network-policy.cjs");
 
-test("Android native request policy allows exact Cloud Eval and release-check GETs and blocks other external requests", () => {
+test("Android native request policy allows exact Cloud Eval and paginated release-list GETs and blocks other external requests", () => {
   const method = androidMain.match(/private static boolean isLichessCloudEval\(Uri uri, String method\) \{([\s\S]*?)\n    \}/);
   assert.ok(method, "Android has a dedicated Cloud Eval allowlist");
   for (const requiredCheck of [
@@ -22,10 +22,10 @@ test("Android native request policy allows exact Cloud Eval and release-check GE
     '"/api/cloud-eval".equals(uri.getPath())'
   ]) assert.ok(method[1].includes(requiredCheck), "allowlist requires " + requiredCheck);
   assert.match(androidMain,
-    /if \(isLichessCloudEval\(uri, request\.getMethod\(\)\) \|\| isLatestReleaseApi\(uri, request\.getMethod\(\)\)\) return null;\s*if \(!isAppOrigin\(uri\)\) return forbiddenResponse\(\);/,
-    "the request interceptor allows only Cloud Eval and the single project release-check endpoint");
-  assert.match(androidMain, /"api\.github\.com"\.equals\(uri\.getHost\(\)\)[\s\S]*?"\/repos\/repsaaa\/repsachess-tal-style\/releases\/latest"\.equals\(uri\.getPath\(\)\)/,
-    "release metadata requests are limited to the exact public latest-release API path");
+    /if \(isLichessCloudEval\(uri, request\.getMethod\(\)\) \|\| isAndroidReleasesApi\(uri, request\.getMethod\(\)\)\) return null;\s*if \(!isAppOrigin\(uri\)\) return forbiddenResponse\(\);/,
+    "the request interceptor allows Cloud Eval and the exact project release-list endpoint");
+  assert.match(androidMain, /"api\.github\.com"\.equals\(uri\.getHost\(\)\)[\s\S]*?"\/repos\/repsaaa\/repsachess-tal-style\/releases"\.equals\(uri\.getPath\(\)\)[\s\S]*?"per_page=100"\.equals\(uri\.getQuery\(\)\)/,
+    "release metadata requests are limited to the exact public stable-release list request");
   assert.match(androidMain, /startActivity\(new Intent\(Intent\.ACTION_VIEW, uri\)\)/,
     "the native host opens only its exact APK download URL in the Android download handler");
   assert.match(androidMain, /releases\/download\/v\[0-9\][\s\S]*?repsachess-android/,
@@ -39,9 +39,12 @@ test("Android native request policy allows exact Cloud Eval and release-check GE
 });
 
 test("Android and Electron identify the versioned app in Cloud Eval User-Agent", () => {
-  assert.ok(androidBuild.includes('versionName "' + packageJson.version + '"'));
-  assert.ok(androidMain.includes('" repsachess/' + packageJson.version + '"'));
-  assert.ok(androidCopy.includes("versionName='" + packageJson.version.replaceAll(".", "\\.") + "'"));
+  assert.match(androidBuild, /versionName appPackage\.version\.toString\(\)/);
+  assert.match(androidMain, /" repsachess\/" \+ BuildConfig\.VERSION_NAME/);
+  assert.match(androidCopy, /require\(path\.join\(root, "package\.json"\)\)\.version/);
+  assert.match(androidCopy, /verified existing repsachess release key/);
+  assert.match(androidMain, /isAndroidReleasesApi/);
+  assert.match(packageJson.version, /^\d+\.\d+\.\d+$/);
   assert.match(electronMain, /requestHeaders\["User-Agent"\] = "repsachess\/" \+ app\.getVersion\(\)/);
   assert.match(electronMain, /urls: \["https:\/\/lichess\.org\/api\/cloud-eval\*"\]/);
 });

@@ -29,6 +29,10 @@ button { color: inherit; }
 .brand-word { font-size: 15px; font-weight: 750; letter-spacing: -.4px; }
 .brand-sub { margin-left: 3px; color: var(--quiet); font: 9px ui-monospace, monospace; letter-spacing: 1.4px; }
 .top-actions { position: relative; display: flex; align-items: center; gap: 8px; }
+.app-update-notice { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin: 10px 0 2px; padding: 11px 14px; border: 1px solid #4ba5ff66; border-radius: 10px; background: #192b3b; color: var(--text); font-size: 12px; }
+.app-update-notice strong { color: #b8dcff; }
+.app-update-notice .primary-button, .app-update-notice .subtle-button { flex: 0 0 auto; min-height: 40px; padding: 0 13px; }
+.update-notice-muted { border-color: var(--line); background: var(--panel); color: var(--muted); font-size: 11px; }
 .online-badge { display: inline-flex; align-items: center; gap: 7px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 18px; color: var(--muted); font-size: 11px; }
 .status-led, .pulse-dot { width: 7px; height: 7px; display: inline-block; flex: 0 0 auto; border-radius: 50%; background: #8dbfff; }
 .subtle-button, .icon-button { min-height: 40px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); cursor: pointer; }
@@ -239,6 +243,8 @@ input[type="range"] { width: 100%; margin: 12px 0 3px; accent-color: var(--blue)
 @media (max-width: 820px) {
   .app-shell { padding-right: 12px; padding-left: 12px; }
   .topbar { height: 52px; }
+  .app-update-notice { align-items: flex-start; font-size: 11px; }
+  .app-update-notice .primary-button, .app-update-notice .subtle-button { min-height: 44px; }
   .brand-sub, .online-badge, .page-heading, .session-chip { display: none; }
   .top-actions { gap: 5px; }
   .header-button, .icon-button { min-height: 44px; }

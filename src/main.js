@@ -21,7 +21,7 @@ import {
 import { UciEngine } from "./uciEngine.js";
 import { AnalysisController, retainStrongerSnapshot, resolveSearchTimeoutResult } from "./analysisController.js";
 import { cloudResultAsMultiPvSnapshot, LichessCloudEvalClient } from "./lichessCloudEval.js";
-import { inspectAndroidApkUpdate, inspectPwaUpdate } from "./pwaUpdates.js";
+import { activatePwaUpdate, androidVersionFromUserAgent, inspectAndroidApkUpdate, inspectPwaUpdate } from "./pwaUpdates.js";
 import { eraseEditorPiece, moveEditorPiece, placeEditorPiece, rememberEditorChange, restoreEditorHistory, setEditorTurn } from "./editor.js";
 import "./style.css";
 
@@ -53,7 +53,10 @@ engine.onProgress = (progress) => {
 let toastTimer;
 let deferredInstallPrompt = null;
 let serviceWorkerRegistration = null;
+let serviceWorkerRegistrationPromise = null;
 let reloadAfterServiceWorkerUpdate = false;
+let autoUpdateCheckStarted = false;
+let updateCheckPromise = null;
 const boundSquares = new WeakSet();
 const boundActions = new WeakSet();
 let state = {
@@ -94,8 +97,36 @@ let state = {
   pendingPromotion: null,
   menuOpen: false,
   updateStatus: "idle",
-  updateVersion: null
+  updateVersion: null,
+  updateDownloadUrl: null,
+  updateMessage: ""
 };
+
+function isAndroidApp() {
+  return /(?:^|\s)repsachess\//i.test(navigator.userAgent);
+}
+
+function updateAction() {
+  if (state.updateStatus !== "available") return "check-app-update";
+  return isAndroidApp() ? "download-app-update" : "apply-pwa-update";
+}
+
+function updateNoticeMarkup() {
+  if (state.updateStatus === "available") {
+    const android = isAndroidApp();
+    const title = android
+      ? "Доступна новая версия repsachess " + escapeHtml(state.updateVersion) + "."
+      : "Доступно обновление repsachess.";
+    return '<aside class="app-update-notice" role="status" aria-live="polite"><span><strong>' + title + "</strong> " +
+      (android ? "Скачивание начнётся только после нажатия." : "Страница обновится только после вашего нажатия.") + '</span><button class="primary-button" data-action="' + updateAction() + '">' +
+      (android ? "Скачать" : "Обновить сейчас") + "</button></aside>";
+  }
+  if (state.updateStatus === "unavailable" && state.updateMessage) {
+    return '<aside class="app-update-notice update-notice-muted" role="status"><span>' + escapeHtml(state.updateMessage) +
+      '</span><button class="subtle-button" data-action="check-app-update">Проверить ещё раз</button></aside>';
+  }
+  return "";
+}
 
 function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>"']/g, (char) => ({
@@ -806,8 +837,7 @@ function render() {
   const branches = state.current.children;
   const updateLabel = state.updateStatus === "checking" ? "Проверяем…" :
     state.updateStatus === "current" ? "Актуально" :
-    state.updateStatus === "available" && state.updateVersion ? "Обновить " + state.updateVersion :
-      state.updateStatus === "unavailable" ? "Повторить" : "Обновить";
+      state.updateStatus === "unavailable" ? "Повторить" : "Проверить обновления";
 
   const previousBoard = rootElement.querySelector(".board-grid");
   rootElement.innerHTML = [
@@ -819,7 +849,7 @@ function render() {
     '<button class="icon-button flip-header" data-action="flip" aria-label="Перевернуть доску" title="Перевернуть доску">⇅</button>',
     '<button class="icon-button" data-action="toggle-menu" aria-label="Меню">⋮</button>',
     (state.menuOpen ? '<div class="menu-popover"><button data-action="open-editor">Редактор позиции</button><button data-action="open-settings">Настройки анализа</button><button data-action="import-fen">Ввести FEN</button><button data-action="reset-board">Начальная позиция</button><button data-action="check-app-update">Проверить обновления</button><button data-action="install-app" class="' + (deferredInstallPrompt ? "" : "hidden") + '">Установить repsachess</button></div>' : ""),
-    "</div></header>",
+    "</div></header>", updateNoticeMarkup(),
     '<section class="page-heading"><div><p class="eyebrow">repsachess · АНАЛИЗ</p><h1>Шахматный анализ</h1></div>',
     '<div class="session-chip"><span class="session-icon">◈</span><span>Позиция этого сеанса</span></div></section>',
     '<section class="workspace"><div class="board-column"><div class="board-toolbar"><div class="turn-indicator"><span class="turn-dot ' + (displayedTurn === "w" ? "white-turn" : "black-turn") + '"></span><span>' + turnIndicatorLabel + '</span></div></div>',
@@ -1450,7 +1480,28 @@ function handleAction(action, candidateKey = null) {
   if (action === "check-app-update") {
     state.menuOpen = false;
     render();
-    void checkForAppUpdate();
+    void checkForAppUpdate({ automatic: false });
+    return;
+  }
+  if (action === "download-app-update") {
+    const url = state.updateDownloadUrl;
+    if (url && /^https:\/\/github\.com\/repsaaa\/repsachess-tal-style\/releases\/download\/v\d+\.\d+\.\d+\/repsachess-android\.apk$/.test(url)) {
+      window.location.assign(url);
+    }
+    return;
+  }
+  if (action === "apply-pwa-update") {
+    const registration = serviceWorkerRegistration;
+    reloadAfterServiceWorkerUpdate = true;
+    if (!activatePwaUpdate(registration)) {
+      reloadAfterServiceWorkerUpdate = false;
+      state.updateStatus = "unavailable";
+      state.updateMessage = "Обновление браузера пока не готово. Проверьте ещё раз через минуту.";
+      render();
+      return;
+    }
+    state.updateStatus = "applying";
+    render();
     return;
   }
 }
@@ -1589,16 +1640,17 @@ function attachHandlers() {
 function registerPwa() {
   if ("serviceWorker" in navigator) {
     if (import.meta.env.PROD && location.protocol !== "file:") {
-      reloadAfterServiceWorkerUpdate = Boolean(navigator.serviceWorker.controller);
       navigator.serviceWorker.addEventListener("controllerchange", () => {
         if (!reloadAfterServiceWorkerUpdate) return;
         reloadAfterServiceWorkerUpdate = false;
         location.reload();
       });
-      navigator.serviceWorker.register(APP_BASE_PATH + "sw.js").then((registration) => {
+      serviceWorkerRegistrationPromise = navigator.serviceWorker.register(APP_BASE_PATH + "sw.js").then((registration) => {
         serviceWorkerRegistration = registration;
+        return registration;
       }).catch(() => {
         state.engineStatus = "Офлайн-кэш недоступен";
+        return null;
       });
     } else if (import.meta.env.DEV) {
       navigator.serviceWorker.getRegistrations().then((registrations) => {
@@ -1617,58 +1669,81 @@ function registerPwa() {
   });
 }
 
-async function checkForAppUpdate() {
-  state.updateStatus = "checking";
-  render();
-  showToast("Проверяем доступную версию repsachess…");
-  if (/repsachess\/\d/.test(navigator.userAgent)) {
-    const update = await inspectAndroidApkUpdate(APP_VERSION);
-    if (update.status === "up-to-date") {
-      state.updateStatus = "current";
-      state.updateVersion = update.version;
-      render();
-      showToast("Установлена последняя версия repsachess " + update.version + ".");
-      return;
+function updateFailureMessage(reason, android) {
+  if (reason === "rate-limited") return "GitHub временно ограничил проверку. Анализ работает; повторите позже или нажмите проверку вручную.";
+  if (reason === "timeout") return "Проверка обновлений заняла слишком долго. Анализ работает; можно повторить вручную.";
+  if (reason === "no-apk-release") return android
+    ? "Подходящий подписанный APK пока не найден. Приложение работает; проверку можно повторить вручную."
+    : "Обновление браузера пока не найдено. Приложение продолжает работать.";
+  if (reason === "invalid-version") return "Не удалось определить версию Android-приложения. Проверьте обновления вручную.";
+  return android
+    ? "Не удалось проверить Android-обновление (сеть или GitHub API). Приложение работает; проверьте ещё раз вручную."
+    : "Не удалось проверить браузерное обновление. Приложение работает; проверьте ещё раз вручную.";
+}
+
+async function checkForAppUpdate({ automatic = false } = {}) {
+  if (updateCheckPromise) return updateCheckPromise;
+  if (!automatic) {
+    state.updateStatus = "checking";
+    state.updateMessage = "";
+    render();
+    showToast("Проверяем доступную версию repsachess…");
+  }
+  updateCheckPromise = (async () => {
+    const android = isAndroidApp();
+    if (automatic) state.updateStatus = "checking";
+    if (android) {
+      const installedVersion = androidVersionFromUserAgent(navigator.userAgent);
+      const update = installedVersion
+        ? await inspectAndroidApkUpdate(installedVersion)
+        : { status: "unavailable", reason: "invalid-version" };
+      if (update.status === "update-found") {
+        state.updateStatus = "available";
+        state.updateVersion = update.version;
+        state.updateDownloadUrl = update.downloadUrl;
+        state.updateMessage = "";
+      } else if (update.status === "up-to-date") {
+        state.updateStatus = "current";
+        state.updateVersion = update.version;
+        state.updateMessage = "";
+      } else {
+        state.updateStatus = "unavailable";
+        state.updateMessage = updateFailureMessage(update.reason, true);
+      }
+    } else if (!("serviceWorker" in navigator) || location.protocol === "file:") {
+      state.updateStatus = "unavailable";
+      state.updateMessage = updateFailureMessage("check-failed", false);
+    } else {
+      const currentRegistration = serviceWorkerRegistration || await serviceWorkerRegistrationPromise;
+      const result = await inspectPwaUpdate(navigator.serviceWorker, APP_BASE_PATH, currentRegistration);
+      if (result.registration) serviceWorkerRegistration = result.registration;
+      if (result.status === "update-found") {
+        state.updateStatus = "available";
+        state.updateVersion = null;
+        state.updateMessage = "";
+      } else if (result.status === "up-to-date") {
+        state.updateStatus = "current";
+        state.updateMessage = "";
+      } else {
+        state.updateStatus = "unavailable";
+        state.updateMessage = result.status === "unregistered"
+          ? "PWA ещё устанавливает офлайн-кэш. Проверку можно повторить вручную."
+          : "Не удалось проверить Service Worker. Приложение продолжает работать; повторите позже.";
+      }
     }
-    if (update.status === "update-found") {
-      state.updateStatus = "available";
-      state.updateVersion = update.version;
-      render();
-      const accepted = window.confirm("Доступна repsachess " + update.version + ". Скачать подписанный APK? После загрузки Android откроет системное подтверждение установки.");
-      if (accepted) window.location.assign(update.downloadUrl);
-      return;
-    }
+    render();
+    if (!automatic && state.updateStatus === "current") showToast("Установлена последняя доступная версия.");
+    else if (!automatic && state.updateStatus === "available") showToast("Найдено обновление. Скачивание или перезагрузка начнётся только после нажатия.");
+    else if (!automatic && state.updateStatus === "unavailable") showToast(state.updateMessage);
+    return state.updateStatus;
+  })().catch((error) => {
     state.updateStatus = "unavailable";
+    state.updateMessage = updateFailureMessage(error?.name === "AbortError" ? "timeout" : "check-failed", isAndroidApp());
     render();
-    showToast("Не удалось проверить APK. Установленная версия продолжает работать; проверьте подключение и повторите.");
-    return;
-  }
-  if (!("serviceWorker" in navigator) || location.protocol === "file:") {
-    state.updateStatus = "unavailable";
-    render();
-    showToast("Автопроверка доступна для браузерной PWA.");
-    return;
-  }
-  const result = await inspectPwaUpdate(navigator.serviceWorker, APP_BASE_PATH, serviceWorkerRegistration);
-  if (result.registration) serviceWorkerRegistration = result.registration;
-  if (result.status === "unregistered") {
-    state.updateStatus = "unavailable";
-    render();
-    showToast("PWA ещё не установила офлайн-кэш. Перезагрузите страницу и повторите проверку.");
-  } else if (result.status === "update-found") {
-    state.updateStatus = "available";
-    render();
-    reloadAfterServiceWorkerUpdate = Boolean(navigator.serviceWorker.controller);
-    showToast("Обновление найдено. После загрузки файлов версия откроется автоматически.");
-  } else if (result.status === "up-to-date") {
-    state.updateStatus = "current";
-    render();
-    showToast("Установлена последняя браузерная версия.");
-  } else {
-    state.updateStatus = "unavailable";
-    render();
-    showToast("Не удалось проверить обновление. Проверьте подключение и повторите попытку.");
-  }
+    if (!automatic) showToast(state.updateMessage);
+    return state.updateStatus;
+  }).finally(() => { updateCheckPromise = null; });
+  return updateCheckPromise;
 }
 
 function installKeyboardNavigation() {
@@ -1715,3 +1790,8 @@ render();
 registerPwa();
 installKeyboardNavigation();
 analyzeCurrent();
+requestAnimationFrame(() => {
+  if (autoUpdateCheckStarted) return;
+  autoUpdateCheckStarted = true;
+  void checkForAppUpdate({ automatic: true });
+});

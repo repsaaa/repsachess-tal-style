@@ -3,6 +3,13 @@ const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 
 const root = path.join(__dirname, "..");
+const appVersion = require(path.join(root, "package.json")).version;
+const gradleConfig = fs.readFileSync(path.join(root, "android", "app", "build.gradle"), "utf8");
+const versionCode = Number(gradleConfig.match(/versionCode\s+(\d+)/)?.[1]);
+if (!/^\d+\.\d+\.\d+$/.test(appVersion) || !Number.isInteger(versionCode)) {
+  throw new Error("Could not read the app version and Android versionCode.");
+}
+const expectedSigner = "9540763b8a169b37e803f6808c04a9cfc3016bf96bbb2579c661f21dec1d0316";
 if (process.argv[2] !== "release") throw new Error("Only signed release APKs may be copied into dist.");
 const sdkRoot = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT || path.join(root, "tools", "android-sdk");
 const buildToolsRoot = path.join(sdkRoot, "build-tools");
@@ -35,10 +42,14 @@ if (!/Verified using v2 scheme \(APK Signature Scheme v2\): true/i.test(signerIn
 }
 const certificate = signerInfo.match(/Signer #1 certificate SHA-256 digest: ([0-9a-f]+)/i)?.[1]?.toLowerCase();
 if (!certificate) throw new Error("Could not read the release signer certificate fingerprint.");
+if (certificate !== expectedSigner) {
+  throw new Error("Release signer differs from the verified existing repsachess release key.");
+}
 
 const badging = run(path.join(buildTools, aaptName), ["dump", "badging", source]);
-if (!/^package: name='com\.repsachess\.app' versionCode='33' versionName='0\.2\.26'/m.test(badging)) {
-  throw new Error("APK package identity or version does not match the v0.2.26 release.");
+const versionPattern = appVersion.replaceAll(".", "\\.");
+if (!new RegExp("^package: name='com\\.repsachess\\.app' versionCode='" + versionCode + "' versionName='" + versionPattern + "'", "m").test(badging)) {
+  throw new Error("APK package identity or version does not match package.json/build.gradle.");
 }
 if (!/^application: label='repsachess' icon='res\//m.test(badging)) {
   throw new Error("APK does not contain the repsachess launcher icon.");
@@ -67,10 +78,10 @@ const dist = path.join(root, "dist");
 fs.mkdirSync(dist, { recursive: true });
 const outputs = [
   path.join(dist, "repsachess-android.apk"),
-  path.join(dist, "repsachess-android-v0.2.26.apk")
+  path.join(dist, "repsachess-android-v" + appVersion + ".apk")
 ];
 for (const destination of outputs) fs.copyFileSync(source, destination);
 console.log("Verified signed, non-debuggable Android release:");
-console.log("  package: com.repsachess.app v0.2.26 (versionCode 33)");
+console.log("  package: com.repsachess.app v" + appVersion + " (versionCode " + versionCode + ")");
 console.log("  signer SHA-256: " + certificate);
 for (const destination of outputs) console.log("  " + destination);

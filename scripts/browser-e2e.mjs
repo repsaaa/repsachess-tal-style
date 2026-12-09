@@ -54,19 +54,19 @@ const installFakeWorker = () => {
   window.Worker = FakeWorker;
 };
 
-async function openPage(viewport = { width: 390, height: 844 }, { cloud, touch = false, cloudResponse, localSearch = true, hardTimeoutTest = false, android = false, latestRelease } = {}) {
+async function openPage(viewport = { width: 390, height: 844 }, { cloud, touch = false, cloudResponse, localSearch = true, hardTimeoutTest = false, android = false, androidVersion = "0.2.26", releases, pwaUpdate = false } = {}) {
   const context = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch, serviceWorkers: "block",
-    ...(android ? { userAgent: "Mozilla/5.0 (Linux; Android 15; Mobile) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36 repsachess/0.2.23" } : {}) });
+    ...(android ? { userAgent: "Mozilla/5.0 (Linux; Android 15; Mobile) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36 repsachess/" + androidVersion } : {}) });
   const page = await context.newPage();
   page.on("pageerror", (error) => console.error("Browser page error:", error.stack || error.message));
   page.on("console", (message) => { if (message.type() === "error") console.error("Browser console error:", message.text()); });
   const cloudRequests = [];
   const updateRequests = [];
-  await context.route("https://api.github.com/repos/repsaaa/repsachess-tal-style/releases/latest", async (route) => {
+  await context.route("https://api.github.com/repos/repsaaa/repsachess-tal-style/releases?per_page=100", async (route) => {
     updateRequests.push({ url: route.request().url(), method: route.request().method() });
     await route.fulfill({ status: 200, headers: { "Access-Control-Allow-Origin": "*", "Content-Type": "application/json" },
-      body: JSON.stringify(latestRelease || { tag_name: "v0.2.26", draft: false, prerelease: false,
-        assets: [{ name: "repsachess-android.apk", browser_download_url: "https://github.com/repsaaa/repsachess-tal-style/releases/download/v0.2.26/repsachess-android.apk" }] }) });
+      body: JSON.stringify(releases || [{ tag_name: "v0.2.27", draft: false, prerelease: false, published_at: "2026-12-09T10:00:00Z",
+        assets: [{ name: "repsachess-android.apk", state: "uploaded", browser_download_url: "https://github.com/repsaaa/repsachess-tal-style/releases/download/v0.2.27/repsachess-android.apk" }] }]) });
   });
   await context.route("https://lichess.org/api/cloud-eval**", async (route) => {
     const url = new URL(route.request().url());
@@ -92,6 +92,25 @@ async function openPage(viewport = { width: 390, height: 844 }, { cloud, touch =
   await page.addInitScript(({ cloud }) => {
     if (typeof cloud === "boolean") localStorage.setItem("repsachess.cloudEval.enabled", String(cloud));
   }, { cloud });
+  if (pwaUpdate) await page.addInitScript(() => {
+    const listeners = new Map();
+    const worker = { postMessage(message) {
+      window.__pwaActivationMessage = message;
+      sessionStorage.setItem("repsachess-test-activation-message", JSON.stringify(message));
+      sessionStorage.setItem("repsachess-test-update-accepted", "1");
+      setTimeout(() => listeners.get("controllerchange")?.(), 0);
+    } };
+    const registration = {
+      installing: null,
+      get waiting() { return sessionStorage.getItem("repsachess-test-update-accepted") ? null : worker; },
+      async update() {}, addEventListener() {}, removeEventListener() {}
+    };
+    const container = {
+      controller: {}, async getRegistration() { return registration; }, async register() { return registration; },
+      addEventListener(name, callback) { listeners.set(name, callback); }
+    };
+    Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: container });
+  });
   await page.addInitScript(installFakeWorker);
   // Do not wait for an intentionally delayed Cloud Eval route; tests need to
   // inject local PV lines while that request is still in flight.
@@ -555,13 +574,35 @@ try {
     await context.close();
   }
 
-  // The update action is always visible in the top bar and does not restart chess analysis.
+  // The browser updater offers a waiting worker but reloads only after the user accepts it.
+  {
+    const { context, page } = await openPage({ width: 390, height: 844 }, { cloud: false, pwaUpdate: true });
+    let mainNavigations = 0;
+    page.on("framenavigated", (frame) => { if (frame === page.mainFrame()) mainNavigations += 1; });
+    await page.locator(".app-update-notice").waitFor({ state: "visible" });
+    assert.match(await page.locator(".app-update-notice").innerText(), /Обновить сейчас/);
+    const navigationCountBeforeAccept = mainNavigations;
+    const searchesBefore = await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(mainNavigations, navigationCountBeforeAccept, "a detected PWA update does not reload during play");
+    assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length), searchesBefore,
+      "background update discovery does not restart the engine");
+    await page.getByRole("button", { name: "Обновить сейчас" }).click();
+    await page.waitForFunction(() => JSON.parse(sessionStorage.getItem("repsachess-test-activation-message") || "null")?.type === "REPSACHESS_ACTIVATE_UPDATE");
+    await page.waitForFunction(() => window.__pwaActivationMessage === undefined && window.__fakeStockfish?.workers?.length > 0);
+    assert.ok(mainNavigations > navigationCountBeforeAccept, "page reloads after the user accepts the update");
+    const searchesAfter = await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length);
+    assert.ok(searchesAfter > 0, "analysis starts normally after a confirmed PWA update");
+    await context.close();
+  }
+
+  // The manual PWA check remains available and does not call the Android API or restart chess analysis.
   {
     const { context, page, updateRequests } = await openPage({ width: 1365, height: 768 }, { cloud: false });
     const updateButton = page.locator(".header-update-button");
     await updateButton.waitFor({ state: "visible" });
-    assert.match(await updateButton.getAttribute("aria-label"), /установлена версия 0\.2\.26/i);
-    assert.equal((await updateButton.innerText()).trim(), "Обновить");
+    assert.match(await updateButton.getAttribute("aria-label"), /установлена версия 0\.2\.27/i);
+    assert.match((await updateButton.innerText()).trim(), /Проверить обновления|Повторить/);
     const searchesBefore = await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length);
     await updateButton.click();
     await page.waitForFunction(() => document.querySelector("#toast")?.classList.contains("visible"));
@@ -571,25 +612,29 @@ try {
     await context.close();
   }
 
-  // Android offers the newest signed release from the top-bar button without touching the current search.
+  // Android checks once after the first render, skips newer releases with no APK, and keeps manual recheck.
   {
     const { context, page, updateRequests } = await openPage({ width: 390, height: 844 }, { cloud: false, android: true,
-      latestRelease: { tag_name: "v0.2.27", draft: false, prerelease: false,
-        assets: [{ name: "repsachess-android.apk", browser_download_url: "https://github.com/repsaaa/repsachess-tal-style/releases/download/v0.2.27/repsachess-android.apk" }] } });
-    let updatePrompt = "";
-    page.on("dialog", async (dialog) => { updatePrompt = dialog.message(); await dialog.dismiss(); });
+      releases: [
+        { tag_name: "v0.2.29", draft: false, prerelease: false, assets: [] },
+        { tag_name: "v0.2.28", draft: false, prerelease: false, assets: [] },
+        { tag_name: "v0.2.27", draft: false, prerelease: false,
+          assets: [{ name: "repsachess-android.apk", state: "uploaded", browser_download_url: "https://github.com/repsaaa/repsachess-tal-style/releases/download/v0.2.27/repsachess-android.apk" }] }
+      ] });
     const updateButton = page.locator(".header-update-button");
     assert.ok(await updateButton.isVisible(), "Android update button is visible in the top bar");
-    assert.equal(updateRequests.length, 0, "Android release metadata is not fetched before the user taps");
+    await page.locator(".app-update-notice").waitFor({ state: "visible" });
+    assert.equal(updateRequests.length, 1, "Android automatically checks exactly once after startup");
+    assert.equal(await page.locator(".app-update-notice button").innerText(), "Скачать");
+    assert.match(await page.locator(".app-update-notice").innerText(), /v0\.2\.27/);
+    assert.equal(await updateButton.getAttribute("data-action"), "check-app-update", "manual update check remains in the header");
     const searchesBefore = await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length);
     await updateButton.click();
-    await page.waitForFunction(() => document.querySelector(".header-update-button")?.textContent.includes("v0.2.27"));
-    await page.waitForFunction(() => window.__fakeStockfish.workers.at(-1).go.length > 0);
-    assert.equal(updateRequests.length, 1, "one tap performs exactly one current-release request");
+    await page.waitForFunction(() => document.querySelector("#toast")?.classList.contains("visible"));
+    assert.equal(updateRequests.length, 2, "manual recheck performs a second request only after the user taps");
     assert.equal(updateRequests[0].method, "GET");
-    assert.match(updatePrompt, /v0\.2\.27/, "the prompt names the newer release");
     const searchesAfter = await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length);
-    assert.equal(searchesAfter, searchesBefore, "Android update lookup does not restart the engine");
+    assert.equal(searchesAfter, searchesBefore, "automatic and manual update checks leave the Stockfish search alone");
     await context.close();
   }
 

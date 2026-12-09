@@ -2,6 +2,8 @@ plugins {
     id "com.android.application"
 }
 
+def appPackage = new groovy.json.JsonSlurper().parse(rootProject.file("../package.json"))
+
 def signingEnvironment = [
     keystoreFile: System.getenv("REPSACHESS_KEYSTORE_FILE"),
     keystorePassword: System.getenv("REPSACHESS_KEYSTORE_PASSWORD"),
@@ -21,12 +23,16 @@ android {
     namespace "com.repsachess.app"
     compileSdk 36
 
+    buildFeatures {
+        buildConfig true
+    }
+
     defaultConfig {
         applicationId "com.repsachess.app"
         minSdk 24
         targetSdk 36
-        versionCode 33
-        versionName "0.2.26"
+        versionCode 34
+        versionName appPackage.version.toString()
     }
 
     signingConfigs {

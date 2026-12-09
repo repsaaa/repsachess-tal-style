@@ -53,7 +53,7 @@ public final class MainActivity extends Activity {
         WebView view = new WebView(this);
         webView = view;
         WebSettings settings = view.getSettings();
-        settings.setUserAgentString(settings.getUserAgentString() + " repsachess/0.2.26" +
+        settings.setUserAgentString(settings.getUserAgentString() + " repsachess/" + BuildConfig.VERSION_NAME +
                 " (+https://github.com/repsaaa/repsachess-tal-style)");
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -86,7 +86,7 @@ public final class MainActivity extends Activity {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView current, WebResourceRequest request) {
                 Uri uri = request.getUrl();
-                if (isLichessCloudEval(uri, request.getMethod()) || isLatestReleaseApi(uri, request.getMethod())) return null;
+                if (isLichessCloudEval(uri, request.getMethod()) || isAndroidReleasesApi(uri, request.getMethod())) return null;
                 if (!isAppOrigin(uri)) return forbiddenResponse();
                 String path = uri.getPath();
                 if ("/".equals(path) || "/index.html".equals(path)) {
@@ -155,10 +155,11 @@ public final class MainActivity extends Activity {
                 "lichess.org".equals(uri.getHost()) && uri.getPort() == -1 && "/api/cloud-eval".equals(uri.getPath());
     }
 
-    private static boolean isLatestReleaseApi(Uri uri, String method) {
+    private static boolean isAndroidReleasesApi(Uri uri, String method) {
         return uri != null && "GET".equalsIgnoreCase(method) && "https".equals(uri.getScheme()) &&
                 "api.github.com".equals(uri.getHost()) && uri.getPort() == -1 &&
-                "/repos/repsaaa/repsachess-tal-style/releases/latest".equals(uri.getPath());
+                "/repos/repsaaa/repsachess-tal-style/releases".equals(uri.getPath()) &&
+                "per_page=100".equals(uri.getQuery());
     }
 
     private static boolean isAndroidApkDownload(Uri uri) {
