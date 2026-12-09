@@ -713,7 +713,7 @@ function settingsMarkup() {
     '<div class="setting-row"><div><strong>Допустимая потеря</strong><span>Максимальная разница от лучшего хода</span></div>' +
     '<output id="loss-value">' + (state.maxLoss / 100).toFixed(2) + "</output></div>" +
     '<input id="loss-control" type="range" min="0" max="50" step="5" value="' + Math.min(50, state.maxLoss) + '">' +
-    '<p class="field-hint">Ходы №2 и творческая альтернатива показываются в пределах 0.50 пешки; проверка WDL также сохраняется.</p>' +
+    '<p class="field-hint">PV2 сравнивается по cp с PV1 и допускается при потере до 0.50 пешки. Фиолетовая безопасная альтернатива также проходит проверку WDL.</p>' +
     '<div class="tool-section"><h3>Стрелки</h3>' +
     [["best", "Синий · лучший ход"], ["second", "Серый · второй ход"], ["creative", "Фиолетовый · творческий ход"]].map(([key, label]) =>
       '<label class="check-option"><input type="checkbox" data-arrow="' + key + '"' + (state.arrowVisibility[key] ? " checked" : "") +
@@ -793,13 +793,15 @@ function render() {
   const result = displayResult();
   applyDisplayedSnapshot(result);
   const game = boardGame();
-  const mainTurn = currentGame().turn();
-  const sideToMove = mainTurn;
-  const turn = mainTurn === "w" ? "Ход белых" : "Ход чёрных";
+  const sourceTurn = currentGame().turn();
+  const displayedTurn = game.turn();
+  const sourceTurnLabel = sourceTurn === "w" ? "Ход белых" : "Ход чёрных";
+  const displayedTurnLabel = displayedTurn === "w" ? "Ход белых" : "Ход чёрных";
+  const turnIndicatorLabel = state.positionPreview ? "После выбранного хода · " + displayedTurnLabel.toLowerCase() : displayedTurnLabel;
   const displayedCandidate = state.positionPreview?.candidate || result?.best;
   const height = displayedCandidate ? scoreToHeight(displayedCandidate) : 50;
-  const hasWdl = Boolean(displayedCandidate && evaluationBarHasWdl(displayedCandidate, mainTurn));
-  const evalText = displayedCandidate ? formatWhitePerspectiveEvaluation(displayedCandidate, mainTurn) : "—";
+  const hasWdl = Boolean(displayedCandidate && evaluationBarHasWdl(displayedCandidate, sourceTurn));
+  const evalText = displayedCandidate ? formatWhitePerspectiveEvaluation(displayedCandidate, sourceTurn) : "—";
   const path = currentPath();
   const branches = state.current.children;
   const updateLabel = state.updateStatus === "checking" ? "Проверяем…" :
@@ -820,7 +822,7 @@ function render() {
     "</div></header>",
     '<section class="page-heading"><div><p class="eyebrow">repsachess · АНАЛИЗ</p><h1>Шахматный анализ</h1></div>',
     '<div class="session-chip"><span class="session-icon">◈</span><span>Позиция этого сеанса</span></div></section>',
-    '<section class="workspace"><div class="board-column"><div class="board-toolbar"><div class="turn-indicator"><span class="turn-dot ' + (sideToMove === "w" ? "white-turn" : "black-turn") + '"></span><span>' + turn + '</span></div></div>',
+    '<section class="workspace"><div class="board-column"><div class="board-toolbar"><div class="turn-indicator"><span class="turn-dot ' + (displayedTurn === "w" ? "white-turn" : "black-turn") + '"></span><span>' + turnIndicatorLabel + '</span></div></div>',
     (state.positionPreview ? '<div class="position-preview-banner" role="status">Предпросмотр после ' + escapeHtml(moveSan(currentFen(), state.positionPreview.candidate.uci)) + ' · оценка линии, без нового поиска <button class="subtle-button" data-action="return-position">Вернуться к исходной позиции</button></div>' : ""),
     '<div class="board-and-eval"><div class="board-frame">' + boardMarkup(game) + '</div><div class="evaluation-column' + (state.flipped ? " board-flipped" : "") + '"><span class="eval-value" id="eval-value">' + escapeHtml(evalText) + '</span><span class="eval-state" id="eval-state">' + (state.positionPreview ? "Оценка выбранной линии · Stockfish" : result ? hasWdl ? "WDL · " + (result.source === "lichess-cloud-eval" ? "Lichess" : "Stockfish") : "WDL нет · шкала нейтральная" : "Ожидаем оценку") + '</span>',
     '<div class="evaluation-bar' + (result ? hasWdl ? "" : " eval-wdl-missing" : " eval-pending") + '" aria-label="' + (result ? hasWdl ? "Шкала WDL · " + evaluationSourceLabel(result) : "WDL недоступен · шкала нейтральная" : "Идёт анализ Stockfish") + '" title="' + (result ? hasWdl ? "Шкала ожидаемого результата по WDL" : "WDL не передан; числовая оценка не изменена" : "Ожидаем оценку") + '"><div class="eval-white-fill eval-from-' + evaluationBarAnchor(state.flipped) + '" style="height:' + height + '%"></div><div class="eval-center"></div></div>',
@@ -842,7 +844,7 @@ function render() {
     '<div id="second-slot">' + secondRecommendationMarkup() + "</div>",
     '<div id="creative-slot">' + creativeRecommendationMarkup() + "</div>",
     '<div id="cloud-eval-slot">' + cloudEvalMarkup() + "</div>",
-    '<div class="recommendation-footer"><span>Сторона хода</span><strong>' + turn + "</strong></div></section>",
+    '<div class="recommendation-footer"><span>' + (state.positionPreview ? "Сторона в исходной позиции" : "Сторона хода") + '</span><strong>' + sourceTurnLabel + "</strong></div></section>",
     '</aside>',
     '<div class="history-panel"><div class="panel-heading"><div><p class="eyebrow">ПАРТИЯ</p><h2>Ходы и варианты</h2></div>',
     '<span class="history-count">' + (path.length ? path.length + " ходов" : "Новая позиция") + "</span></div>",

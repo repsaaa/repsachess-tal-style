@@ -65,8 +65,8 @@ async function openPage(viewport = { width: 390, height: 844 }, { cloud, touch =
   await context.route("https://api.github.com/repos/repsaaa/repsachess-tal-style/releases/latest", async (route) => {
     updateRequests.push({ url: route.request().url(), method: route.request().method() });
     await route.fulfill({ status: 200, headers: { "Access-Control-Allow-Origin": "*", "Content-Type": "application/json" },
-      body: JSON.stringify(latestRelease || { tag_name: "v0.2.25", draft: false, prerelease: false,
-        assets: [{ name: "repsachess-android.apk", browser_download_url: "https://github.com/repsaaa/repsachess-tal-style/releases/download/v0.2.25/repsachess-android.apk" }] }) });
+      body: JSON.stringify(latestRelease || { tag_name: "v0.2.26", draft: false, prerelease: false,
+        assets: [{ name: "repsachess-android.apk", browser_download_url: "https://github.com/repsaaa/repsachess-tal-style/releases/download/v0.2.26/repsachess-android.apk" }] }) });
   });
   await context.route("https://lichess.org/api/cloud-eval**", async (route) => {
     const url = new URL(route.request().url());
@@ -153,13 +153,48 @@ try {
   {
     const { context, page } = await openPage({ width: 390, height: 844 }, { cloud: false, localSearch: false });
     await page.waitForFunction(() => window.__fakeStockfish.workers.at(-1).go.length > 0);
-    await page.evaluate(() => { const worker = window.__fakeStockfish.workers.at(-1); worker.emitSnapshot(10, 10); worker.finish(); });
+    await page.evaluate(() => {
+      const worker = window.__fakeStockfish.workers.at(-1);
+      for (let rank = 1; rank <= 10; rank += 1) {
+        const wdl = rank === 1 ? [500, 400, 100] : rank === 2 ? [490, 400, 110] : [460, 400, 140];
+        worker.emitLine(10, rank, 40 - rank * 2, wdl);
+      }
+      worker.finish();
+    });
     await page.waitForFunction(() => document.querySelector("#creative-slot .recommendation-item"));
     assert.equal(await page.locator("#eval-value").innerText(), "+0.38");
     assert.equal(await page.locator("#best-eval").innerText(), "+0.38 · белая перспектива · Stockfish 19 Full");
     assert.equal(await page.locator("#second-slot .recommendation-eval").innerText(), "+0.36 · белая перспектива · Stockfish 19 Full");
     assert.equal(await page.locator("#creative-slot .recommendation-eval").innerText(), "+0.20 · белая перспектива · Stockfish 19 Full",
       "the purple card uses its selected safe PV's own score, not PV1 or PV3 by assumption");
+    const rootFen = await page.evaluate(() => window.__fakeStockfish.workers.at(-1).fen);
+    const rootScale = await page.locator(".eval-white-fill").evaluate((element) => element.style.height);
+    const rootSearches = await page.evaluate(() => window.__fakeStockfish.workers.reduce((sum, worker) => sum + worker.go.length, 0));
+    for (const [candidate, move, score, height] of [["best", "e4", "+0.38", "68.4%"], ["second", "d4", "+0.36", "67.48%"], ["creative", "g4", "+0.20", "64.72%"]]) {
+      await page.locator(`[data-action='preview-position'][data-candidate='${candidate}']`).click();
+      await page.locator(".position-preview-banner").waitFor();
+      assert.match(await page.locator(".position-preview-banner").innerText(), new RegExp(move));
+      assert.equal(await page.locator(".turn-indicator").innerText(), "После выбранного хода · ход чёрных");
+      assert.equal(await page.locator(".recommendation-footer span").innerText(), "Сторона в исходной позиции");
+      assert.equal(await page.locator(".recommendation-footer strong").innerText(), "Ход белых");
+      assert.equal(await page.locator("#eval-value").innerText(), score, "preview score remains the candidate's White-perspective value");
+      assert.equal(await page.locator(".eval-white-fill").evaluate((element) => element.style.height), height,
+        "preview WDL scale uses the selected candidate and original white-to-move FEN");
+      assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.reduce((sum, worker) => sum + worker.go.length, 0)), rootSearches,
+        "preview does not start another Stockfish search");
+      const candidateHeight = await page.locator(".eval-white-fill").evaluate((element) => element.style.height);
+      await page.locator("[data-action='flip']").first().click();
+      assert.equal(await page.locator("#eval-value").innerText(), score, "flipping does not change score sign");
+      assert.equal(await page.locator(".eval-white-fill").evaluate((element) => element.style.height), candidateHeight,
+        "flipping changes only the physical side of the WDL scale");
+      assert.equal(await page.locator(`[data-action='preview-position'][data-candidate='${candidate}']`).getAttribute("data-candidate"), candidate,
+        "flipping preserves the selected candidate");
+      await page.locator("[data-action='return-position']").click();
+      assert.equal(await page.locator(".turn-indicator").innerText(), "Ход белых", "return restores the root turn indicator");
+      assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.at(-1).fen), rootFen, "return restores the original FEN");
+      assert.equal(await page.locator(".eval-white-fill").evaluate((element) => element.style.height), rootScale);
+    }
+    assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.reduce((sum, worker) => sum + worker.go.length, 0)), rootSearches);
     await context.close();
   }
 
@@ -226,7 +261,14 @@ try {
     await page.waitForFunction(() => window.__fakeStockfish.workers.at(-1).go.length >= 2);
     assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.at(-1)), "go depth 10");
     assert.equal(await page.locator("#best-move").innerText(), "—", "old-position result cannot update the new FEN");
-    await page.evaluate(() => { const worker = window.__fakeStockfish.workers.at(-1); worker.emitSnapshot(10, 10); worker.finish(); });
+    await page.evaluate(() => {
+      const worker = window.__fakeStockfish.workers.at(-1);
+      for (let rank = 1; rank <= 10; rank += 1) {
+        const wdl = rank === 1 ? [400, 400, 200] : rank === 2 ? [390, 400, 210] : [360, 400, 240];
+        worker.emitLine(10, rank, 40 - rank * 2, wdl);
+      }
+      worker.finish();
+    });
     await page.waitForFunction(() => document.querySelector("#best-move")?.textContent === "d5");
     assert.equal(await page.locator(".analysis-column .best-item").getAttribute("data-uci"), "d7d5");
     assert.equal(await page.locator(".analysis-column .best-item .recommendation-eval").innerText(), "−0.38 · белая перспектива · Stockfish 19 Full");
@@ -244,6 +286,7 @@ try {
     assert.equal(await page.locator("#eval-value").innerText(), "−0.38",
       "black-to-move engine scores are displayed in White's perspective");
     const evalHeight = await page.locator(".eval-white-fill").evaluate((element) => element.style.height);
+    assert.equal(evalHeight, "40.8%", "black-to-move WDL is converted once into White's perspective");
     const bestArrowStart = await page.locator(".move-arrow.arrow-best").evaluate((element) => [element.getAttribute("x1"), element.getAttribute("y1")]);
     await page.locator("[data-action='flip']").first().click();
     assert.equal(await page.locator("#eval-value").innerText(), "−0.38", "flipping does not change the score sign");
@@ -258,21 +301,31 @@ try {
     assert.equal(await page.locator('.board-column .square[data-square="e5"] .piece').count(), 1,
       "the selected PV2 first move is applied to a copy of the current FEN");
     assert.equal(await page.locator("#eval-value").innerText(), "−0.36", "preview keeps the selected line's white-perspective score");
-    assert.equal(await page.locator(".recommendation-footer strong").innerText(), "Ход чёрных", "preview does not change the main game's turn");
+    assert.equal(await page.locator(".eval-white-fill").evaluate((element) => element.style.height), "41.72%",
+      "black PV2 preview uses its own WDL on the root black-to-move perspective");
+    assert.equal(await page.locator(".turn-indicator").innerText(), "После выбранного хода · ход белых", "the board indicator follows the black preview move");
+    assert.equal(await page.locator(".recommendation-footer span").innerText(), "Сторона в исходной позиции");
+    assert.equal(await page.locator(".recommendation-footer strong").innerText(), "Ход чёрных", "recommendations remain rooted in the black-to-move position");
     assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length), searchesBeforePreview,
       "temporary PV preview starts no new search");
     await page.locator("[data-action='return-position']").click();
     assert.equal(await page.locator('.board-column .square[data-square="e5"] .piece').count(), 0, "return restores the actual game board");
+    assert.equal(await page.locator(".turn-indicator").innerText(), "Ход чёрных", "return restores the original black-to-move indicator");
     assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length), searchesBeforePreview);
     await page.locator("[data-action='preview-position'][data-candidate='best']").click();
     await page.waitForFunction(() => document.querySelector(".position-preview-banner")?.textContent.includes("d5"));
+    assert.equal(await page.locator(".turn-indicator").innerText(), "После выбранного хода · ход белых");
     assert.equal(await page.locator('.board-column .square[data-square="d5"] .piece').count(), 1, "best-card preview follows PV1");
     assert.equal(await page.locator("#eval-value").innerText(), "−0.38", "PV1 score remains attached to its preview");
+    assert.equal(await page.locator(".eval-white-fill").evaluate((element) => element.style.height), "40.8%");
     await page.locator("[data-action='return-position']").click();
     await page.locator("[data-action='preview-position'][data-candidate='creative']").click();
     await page.waitForFunction(() => document.querySelector(".position-preview-banner")?.textContent.includes("h6"));
+    assert.equal(await page.locator(".turn-indicator").innerText(), "После выбранного хода · ход белых");
     assert.equal(await page.locator('.board-column .square[data-square="h6"] .piece').count(), 1, "purple-card preview follows its selected PV3+ line");
     assert.equal(await page.locator("#eval-value").innerText(), "−0.20", "purple preview keeps its candidate's own score");
+    assert.equal(await page.locator(".eval-white-fill").evaluate((element) => element.style.height), "44.48%",
+      "black purple-PV preview uses its own WDL without flipping by the post-move turn");
     assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length), searchesBeforePreview,
       "all three candidate previews avoid a new search");
     const searchesBeforeActualMove = searchesBeforePreview;
@@ -507,7 +560,7 @@ try {
     const { context, page, updateRequests } = await openPage({ width: 1365, height: 768 }, { cloud: false });
     const updateButton = page.locator(".header-update-button");
     await updateButton.waitFor({ state: "visible" });
-    assert.match(await updateButton.getAttribute("aria-label"), /установлена версия 0\.2\.25/i);
+    assert.match(await updateButton.getAttribute("aria-label"), /установлена версия 0\.2\.26/i);
     assert.equal((await updateButton.innerText()).trim(), "Обновить");
     const searchesBefore = await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length);
     await updateButton.click();
@@ -521,8 +574,8 @@ try {
   // Android offers the newest signed release from the top-bar button without touching the current search.
   {
     const { context, page, updateRequests } = await openPage({ width: 390, height: 844 }, { cloud: false, android: true,
-      latestRelease: { tag_name: "v0.2.26", draft: false, prerelease: false,
-        assets: [{ name: "repsachess-android.apk", browser_download_url: "https://github.com/repsaaa/repsachess-tal-style/releases/download/v0.2.26/repsachess-android.apk" }] } });
+      latestRelease: { tag_name: "v0.2.27", draft: false, prerelease: false,
+        assets: [{ name: "repsachess-android.apk", browser_download_url: "https://github.com/repsaaa/repsachess-tal-style/releases/download/v0.2.27/repsachess-android.apk" }] } });
     let updatePrompt = "";
     page.on("dialog", async (dialog) => { updatePrompt = dialog.message(); await dialog.dismiss(); });
     const updateButton = page.locator(".header-update-button");
@@ -530,11 +583,11 @@ try {
     assert.equal(updateRequests.length, 0, "Android release metadata is not fetched before the user taps");
     const searchesBefore = await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length);
     await updateButton.click();
-    await page.waitForFunction(() => document.querySelector(".header-update-button")?.textContent.includes("v0.2.26"));
+    await page.waitForFunction(() => document.querySelector(".header-update-button")?.textContent.includes("v0.2.27"));
     await page.waitForFunction(() => window.__fakeStockfish.workers.at(-1).go.length > 0);
     assert.equal(updateRequests.length, 1, "one tap performs exactly one current-release request");
     assert.equal(updateRequests[0].method, "GET");
-    assert.match(updatePrompt, /v0\.2\.26/, "the prompt names the newer release");
+    assert.match(updatePrompt, /v0\.2\.27/, "the prompt names the newer release");
     const searchesAfter = await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length);
     assert.equal(searchesAfter, searchesBefore, "Android update lookup does not restart the engine");
     await context.close();
