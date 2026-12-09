@@ -19,6 +19,10 @@ test("Board Editor is built from board controls and has no FEN import or copy wo
   assert.doesNotMatch(main, /scheduleEditorPreview|editorPreviewTimer/, "draft edits cannot schedule a Stockfish search");
   assert.match(main, /state\.root = createNode\(game\.fen\(\)\);[\s\S]*?renderThenAnalyze\(\{ force: true \}\)/,
     "Apply validates the assembled FEN and starts the normal single search");
+  assert.match(main, /function createNode\(fen, parent = null, move = null\)\s*\{[^}]*forecast:\s*null/s,
+    "a newly applied editor position starts a fresh root with no inherited move forecast");
+  assert.match(main, /if \(action === "reset-board"\)[\s\S]*?state\.root = createNode\(START_FEN\);[\s\S]*?state\.current = state\.root/s,
+    "starting a new game creates a new forecast-free root");
 });
 
 test("Android fits content below system bars and does not add a second WebView inset", async () => {

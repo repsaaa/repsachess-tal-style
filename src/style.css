@@ -117,8 +117,6 @@ button { color: inherit; }
 .panel-heading .eyebrow { margin-bottom: 3px; }
 .analysis-column { display: grid; gap: 10px; }
 .recommendation-item { display: grid; grid-template-columns: 1fr auto; gap: 4px 9px; padding: 12px 0; border-bottom: 1px solid var(--line); }
-.preview-candidate { grid-column: 1 / -1; justify-self: start; min-height: 32px; font-size: 10px; }
-.position-preview-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 10px; padding: 9px 11px; border: 1px solid #4ba5ff55; border-radius: 8px; background: #182534; color: #d7e8f8; font-size: 11px; }
 .recommendation-label { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 11px; }
 .legend-dot { width: 8px; height: 8px; display: inline-block; border-radius: 3px; }
 .blue-dot { background: var(--blue); }

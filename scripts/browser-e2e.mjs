@@ -186,34 +186,40 @@ try {
     assert.equal(await page.locator("#second-slot .recommendation-eval").innerText(), "+0.36 · белая перспектива · Stockfish 19 Full");
     assert.equal(await page.locator("#creative-slot .recommendation-eval").innerText(), "+0.20 · белая перспектива · Stockfish 19 Full",
       "the purple card uses its selected safe PV's own score, not PV1 or PV3 by assumption");
-    const rootFen = await page.evaluate(() => window.__fakeStockfish.workers.at(-1).fen);
-    const rootScale = await page.locator(".eval-white-fill").evaluate((element) => element.style.height);
-    const rootSearches = await page.evaluate(() => window.__fakeStockfish.workers.reduce((sum, worker) => sum + worker.go.length, 0));
-    for (const [candidate, move, score, height] of [["best", "e4", "+0.38", "68.4%"], ["second", "d4", "+0.36", "67.48%"], ["creative", "g4", "+0.20", "64.72%"]]) {
-      await page.locator(`[data-action='preview-position'][data-candidate='${candidate}']`).click();
-      await page.locator(".position-preview-banner").waitFor();
-      assert.match(await page.locator(".position-preview-banner").innerText(), new RegExp(move));
-      assert.equal(await page.locator(".turn-indicator").innerText(), "После выбранного хода · ход чёрных");
-      assert.equal(await page.locator(".recommendation-footer span").innerText(), "Сторона в исходной позиции");
-      assert.equal(await page.locator(".recommendation-footer strong").innerText(), "Ход белых");
-      assert.equal(await page.locator("#eval-value").innerText(), score, "preview score remains the candidate's White-perspective value");
-      assert.equal(await page.locator(".eval-white-fill").evaluate((element) => element.style.height), height,
-        "preview WDL scale uses the selected candidate and original white-to-move FEN");
-      assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.reduce((sum, worker) => sum + worker.go.length, 0)), rootSearches,
-        "preview does not start another Stockfish search");
-      const candidateHeight = await page.locator(".eval-white-fill").evaluate((element) => element.style.height);
-      await page.locator("[data-action='flip']").first().click();
-      assert.equal(await page.locator("#eval-value").innerText(), score, "flipping does not change score sign");
-      assert.equal(await page.locator(".eval-white-fill").evaluate((element) => element.style.height), candidateHeight,
-        "flipping changes only the physical side of the WDL scale");
-      assert.equal(await page.locator(`[data-action='preview-position'][data-candidate='${candidate}']`).getAttribute("data-candidate"), candidate,
-        "flipping preserves the selected candidate");
-      await page.locator("[data-action='return-position']").click();
-      assert.equal(await page.locator(".turn-indicator").innerText(), "Ход белых", "return restores the root turn indicator");
-      assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.at(-1).fen), rootFen, "return restores the original FEN");
-      assert.equal(await page.locator(".eval-white-fill").evaluate((element) => element.style.height), rootScale);
-    }
-    assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.reduce((sum, worker) => sum + worker.go.length, 0)), rootSearches);
+    assert.equal(await page.locator("[data-action='preview-position']").count(), 0, "hint preview controls are removed; forecasts are attached to played moves");
+    await context.close();
+  }
+
+  // Exact regression from the report: a played +0.23 line stays on the bar while the new search says +0.28.
+  {
+    const { context, page } = await openPage({ width: 390, height: 844 }, { cloud: false, localSearch: false });
+    const rootWorker = await page.evaluateHandle(() => window.__fakeStockfish.workers.at(-1));
+    await page.evaluate(() => {
+      const worker = window.__fakeStockfish.workers.at(-1);
+      for (let rank = 1; rank <= 10; rank += 1) {
+        const wdl = rank === 1 ? [450, 400, 150] : rank === 2 ? [440, 400, 160] : [420, 400, 180];
+        worker.emitLine(10, rank, 23 - (rank - 1), wdl);
+      }
+      worker.finish("e2e4");
+    });
+    await page.waitForFunction(() => document.querySelector("#best-move")?.textContent === "e4");
+    const searches = await page.evaluate(() => window.__fakeStockfish.workers.reduce((sum, worker) => sum + worker.go.length, 0));
+    await page.locator('.board-grid [data-square="e2"]').click();
+    await page.locator('.board-grid [data-square="e4"]').click();
+    await page.waitForFunction((count) => window.__fakeStockfish.workers.reduce((sum, worker) => sum + worker.go.length, 0) > count, searches);
+    assert.equal(await page.locator("#eval-value").innerText(), "+0.23");
+    assert.equal(await page.locator(".eval-white-fill").evaluate((element) => element.style.height), "63.8%");
+    await page.evaluate(() => {
+      const worker = window.__fakeStockfish.workers.at(-1);
+      worker.depthMoves = { 10: ["d7d5"] };
+      worker.emitLine(10, 1, 28, [300, 400, 300]);
+    });
+    await page.waitForFunction(() => document.querySelector("#best-move")?.textContent === "d5");
+    assert.equal(await page.locator("#best-eval").innerText(), "−0.28 · белая перспектива · Stockfish 19 Full");
+    assert.equal(await page.locator("#eval-value").innerText(), "+0.23", "new +0.28 Stockfish result only updates the next recommendation");
+    assert.equal(await page.locator(".eval-white-fill").evaluate((element) => element.style.height), "63.8%",
+      "the displayed WDL still belongs to the played +0.23 PV, not the new [300,400,300] line");
+    await rootWorker.dispose();
     await context.close();
   }
 
@@ -302,60 +308,89 @@ try {
     assert.equal(await page.locator("#second-slot .recommendation-line").innerText(), "e5 Nf3");
     assert.equal(await page.locator("#creative-slot .recommendation-eval").innerText(), "−0.20 · белая перспектива · Stockfish 19 Full",
       "the purple card uses its selected safe PV's own score converted to White's perspective");
-    assert.equal(await page.locator("#eval-value").innerText(), "−0.38",
-      "black-to-move engine scores are displayed in White's perspective");
+    assert.equal(await page.locator("#eval-value").innerText(), "+0.38",
+      "the played white hint remains on the bar while black-to-move recommendations are analyzed");
     const evalHeight = await page.locator(".eval-white-fill").evaluate((element) => element.style.height);
-    assert.equal(evalHeight, "40.8%", "black-to-move WDL is converted once into White's perspective");
+    assert.equal(evalHeight, "59.2%", "the saved white PV's WDL remains paired with its score after the turn changes");
+    assert.match(await page.locator("#eval-state").innerText(), /Прогноз сыгранной подсказки/);
     const bestArrowStart = await page.locator(".move-arrow.arrow-best").evaluate((element) => [element.getAttribute("x1"), element.getAttribute("y1")]);
     await page.locator("[data-action='flip']").first().click();
-    assert.equal(await page.locator("#eval-value").innerText(), "−0.38", "flipping does not change the score sign");
+    assert.equal(await page.locator("#eval-value").innerText(), "+0.38", "flipping does not change the saved forecast's score sign");
     assert.equal(await page.locator(".eval-white-fill").evaluate((element) => element.style.height), evalHeight,
       "flipping changes only the physical scale orientation");
     assert.notDeepEqual(await page.locator(".move-arrow.arrow-best").evaluate((element) => [element.getAttribute("x1"), element.getAttribute("y1")]), bestArrowStart,
       "rotating the board changes arrow coordinates while preserving its UCI candidate");
     assert.equal(await page.locator(".move-arrow.arrow-best").getAttribute("data-uci"), "d7d5");
-    const searchesBeforePreview = await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length);
-    await page.locator("[data-action='preview-position'][data-candidate='second']").click();
-    await page.waitForFunction(() => document.querySelector(".position-preview-banner")?.textContent.includes("e5"));
-    assert.equal(await page.locator('.board-column .square[data-square="e5"] .piece').count(), 1,
-      "the selected PV2 first move is applied to a copy of the current FEN");
-    assert.equal(await page.locator("#eval-value").innerText(), "−0.36", "preview keeps the selected line's white-perspective score");
-    assert.equal(await page.locator(".eval-white-fill").evaluate((element) => element.style.height), "41.72%",
-      "black PV2 preview uses its own WDL on the root black-to-move perspective");
-    assert.equal(await page.locator(".turn-indicator").innerText(), "После выбранного хода · ход белых", "the board indicator follows the black preview move");
-    assert.equal(await page.locator(".recommendation-footer span").innerText(), "Сторона в исходной позиции");
-    assert.equal(await page.locator(".recommendation-footer strong").innerText(), "Ход чёрных", "recommendations remain rooted in the black-to-move position");
-    assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length), searchesBeforePreview,
-      "temporary PV preview starts no new search");
-    await page.locator("[data-action='return-position']").click();
-    assert.equal(await page.locator('.board-column .square[data-square="e5"] .piece').count(), 0, "return restores the actual game board");
-    assert.equal(await page.locator(".turn-indicator").innerText(), "Ход чёрных", "return restores the original black-to-move indicator");
-    assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length), searchesBeforePreview);
-    await page.locator("[data-action='preview-position'][data-candidate='best']").click();
-    await page.waitForFunction(() => document.querySelector(".position-preview-banner")?.textContent.includes("d5"));
-    assert.equal(await page.locator(".turn-indicator").innerText(), "После выбранного хода · ход белых");
-    assert.equal(await page.locator('.board-column .square[data-square="d5"] .piece').count(), 1, "best-card preview follows PV1");
-    assert.equal(await page.locator("#eval-value").innerText(), "−0.38", "PV1 score remains attached to its preview");
-    assert.equal(await page.locator(".eval-white-fill").evaluate((element) => element.style.height), "40.8%");
-    await page.locator("[data-action='return-position']").click();
-    await page.locator("[data-action='preview-position'][data-candidate='creative']").click();
-    await page.waitForFunction(() => document.querySelector(".position-preview-banner")?.textContent.includes("h6"));
-    assert.equal(await page.locator(".turn-indicator").innerText(), "После выбранного хода · ход белых");
-    assert.equal(await page.locator('.board-column .square[data-square="h6"] .piece').count(), 1, "purple-card preview follows its selected PV3+ line");
-    assert.equal(await page.locator("#eval-value").innerText(), "−0.20", "purple preview keeps its candidate's own score");
+    assert.equal(await page.locator("[data-action='preview-position']").count(), 0, "the separate preview control is absent");
+    const searchesBeforeHint = await page.evaluate(() => window.__fakeStockfish.workers.reduce((sum, worker) => sum + worker.go.length, 0));
+    // Play the black-side purple hint (h6): its forecast is -0.20 and WDL 44.48% from White's view.
+    await page.locator('.board-column .square[data-square="h7"]').click();
+    await page.locator('.board-column .square[data-square="h6"]').click();
+    await page.waitForFunction((count) => window.__fakeStockfish.workers.reduce((sum, worker) => sum + worker.go.length, 0) === count + 1, searchesBeforeHint);
+    assert.equal(await page.locator("#eval-value").innerText(), "−0.20", "playing the purple hint pins its own score to the resulting node");
     assert.equal(await page.locator(".eval-white-fill").evaluate((element) => element.style.height), "44.48%",
-      "black purple-PV preview uses its own WDL without flipping by the post-move turn");
-    assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length), searchesBeforePreview,
-      "all three candidate previews avoid a new search");
-    const searchesBeforeActualMove = searchesBeforePreview;
-    await page.locator('.board-column .square[data-square="d7"]').click();
-    await page.locator('.board-column .square[data-square="d5"]').click();
-    await page.waitForFunction((count) => window.__fakeStockfish.workers.at(-1).go.length === count + 1, searchesBeforeActualMove);
-    assert.equal(await page.locator(".position-preview-banner").count(), 0, "a real game move clears the temporary preview");
-    assert.equal(await page.locator('.board-column .square[data-square="d5"] .piece').count(), 1, "the real move changes the party position");
-    assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.at(-1).commands.filter((command) => command.startsWith("position fen ")).at(-1)),
-      "position fen rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2",
-      "the next search uses the actual post-move FEN");
+      "the saved purple WDL is converted once using the source position's black-to-move perspective");
+    assert.match(await page.locator("#eval-state").innerText(), /Прогноз сыгранной подсказки/);
+    assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.at(-1).fen),
+      "rnbqkbnr/ppppppp1/7p/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2");
+
+    // The new position's local analysis supplies fresh recommendations, but its +0.28 must not replace the -0.20 forecast.
+    await page.evaluate(() => {
+      const worker = window.__fakeStockfish.workers.at(-1);
+      worker.depthMoves = { 10: ["d2d4"] };
+      worker.emitLine(10, 1, 28, [500, 300, 200]);
+    });
+    await page.waitForFunction(() => document.querySelector("#best-move")?.textContent === "d4");
+    assert.equal(await page.locator("#best-eval").innerText(), "+0.28 · белая перспектива · Stockfish 19 Full");
+    assert.equal(await page.locator("#eval-value").innerText(), "−0.20", "new search cannot overwrite the previous move's forecast");
+    assert.equal(await page.locator(".eval-white-fill").evaluate((element) => element.style.height), "44.48%");
+
+    // Play the next position's blue hint. It replaces the prior forecast with this PV's +0.28 and WDL.
+    const searchesBeforeNextHint = await page.evaluate(() => window.__fakeStockfish.workers.reduce((sum, worker) => sum + worker.go.length, 0));
+    await page.locator('.board-column .square[data-square="d2"]').click();
+    await page.locator('.board-column .square[data-square="d4"]').click();
+    await page.waitForFunction((count) => window.__fakeStockfish.workers.reduce((sum, worker) => sum + worker.go.length, 0) === count + 1, searchesBeforeNextHint);
+    assert.equal(await page.locator("#eval-value").innerText(), "+0.28", "the next played hint replaces the previous node forecast");
+    assert.equal(await page.locator(".eval-white-fill").evaluate((element) => element.style.height), "63.8%");
+    await page.evaluate(() => {
+      const worker = window.__fakeStockfish.workers.at(-1);
+      worker.depthMoves = { 10: ["d7d5"] };
+      worker.emitLine(10, 1, 40, [600, 300, 100]);
+    });
+    await page.waitForFunction(() => document.querySelector("#best-move")?.textContent === "d5");
+    assert.equal(await page.locator("#best-eval").innerText(), "−0.40 · белая перспектива · Stockfish 19 Full");
+    assert.equal(await page.locator("#eval-value").innerText(), "+0.28", "black's new search is separate from the pinned white forecast");
+    assert.equal(await page.locator(".eval-white-fill").evaluate((element) => element.style.height), "63.8%");
+
+    // History navigation restores the forecast of the exact node.
+    await page.locator("[data-action='back']").click();
+    assert.equal(await page.locator("#eval-value").innerText(), "−0.20");
+    assert.equal(await page.locator(".eval-white-fill").evaluate((element) => element.style.height), "44.48%");
+    await page.locator("[data-action='forward']").click();
+    assert.equal(await page.locator("#eval-value").innerText(), "+0.28");
+    assert.equal(await page.locator(".eval-white-fill").evaluate((element) => element.style.height), "63.8%");
+
+    // A legal but unrecommended move on a sibling branch has no inherited forecast.
+    await page.locator("[data-action='back']").click();
+    const searchesBeforeUnhinted = await page.evaluate(() => window.__fakeStockfish.workers.reduce((sum, worker) => sum + worker.go.length, 0));
+    await page.locator('.board-column .square[data-square="c2"]').click();
+    await page.locator('.board-column .square[data-square="c4"]').click();
+    await page.waitForFunction((count) => window.__fakeStockfish.workers.reduce((sum, worker) => sum + worker.go.length, 0) > count, searchesBeforeUnhinted);
+    assert.equal(await page.locator("#eval-state").innerText(), "Ожидаем расчёт", "an unrecommended move does not inherit a hint forecast");
+    await page.locator("[data-action='back']").click();
+    assert.equal(await page.locator(".variation-chip").count(), 2, "the same position retains independent sibling branches");
+    await page.locator(".variation-chip").filter({ hasText: "d4" }).click();
+    assert.equal(await page.locator("#eval-value").innerText(), "+0.28", "selecting the original branch restores its own forecast");
+    assert.equal(await page.locator(".eval-white-fill").evaluate((element) => element.style.height), "63.8%");
+    assert.equal(await page.locator(".position-preview-banner").count(), 0);
+
+    // Applying a position from the editor starts a fresh root and cannot carry an old edge forecast.
+    await page.locator(".header-create-button").click();
+    await page.locator(".editor-apply-top").click();
+    assert.doesNotMatch(await page.locator("#eval-state").innerText(), /Прогноз сыгранной подсказки/);
+    await page.locator("[data-action='toggle-menu']").click();
+    await page.locator(".menu-popover [data-action='reset-board']").click();
+    assert.doesNotMatch(await page.locator("#eval-state").innerText(), /Прогноз сыгранной подсказки/);
     await context.close();
   }
 
@@ -601,7 +636,7 @@ try {
     const { context, page, updateRequests } = await openPage({ width: 1365, height: 768 }, { cloud: false });
     const updateButton = page.locator(".header-update-button");
     await updateButton.waitFor({ state: "visible" });
-    assert.match(await updateButton.getAttribute("aria-label"), /установлена версия 0\.2\.27/i);
+    assert.match(await updateButton.getAttribute("aria-label"), /установлена версия 0\.2\.28/i);
     assert.match((await updateButton.innerText()).trim(), /Проверить обновления|Повторить/);
     const searchesBefore = await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length);
     await updateButton.click();
