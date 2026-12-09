@@ -14,6 +14,11 @@ test("Board Editor is built from board controls and has no FEN import or copy wo
   assert.match(main, /validatePositionFen\(text\)/, "FEN is validated before replacing the current position");
   assert.match(main, /id="analysis-fen-input"/, "FEN entry remains separate from the Board Editor");
   assert.match(markup, /data-action="analyze-position"/, "the edited board can still be applied");
+  assert.doesNotMatch(markup, /history-panel|recommendation-card|recommendation-line|arrow-overlay|editor-preview-toggle|Предпросмотр анализа/,
+    "the editor contains no history, recommendations, PV hints, arrows, or engine-preview control");
+  assert.doesNotMatch(main, /scheduleEditorPreview|editorPreviewTimer/, "draft edits cannot schedule a Stockfish search");
+  assert.match(main, /state\.root = createNode\(game\.fen\(\)\);[\s\S]*?renderThenAnalyze\(\{ force: true \}\)/,
+    "Apply validates the assembled FEN and starts the normal single search");
 });
 
 test("Android fits content below system bars and does not add a second WebView inset", async () => {

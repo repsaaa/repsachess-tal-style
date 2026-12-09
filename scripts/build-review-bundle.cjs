@@ -20,6 +20,7 @@ const paths = execFileSync("git", ["ls-files", "-co", "--exclude-standard"], {
 const fullStockfishWorker = "public/engine/full/stockfish-19-single.js";
 if (existsSync(path.join(root, fullStockfishWorker))) paths.push(fullStockfishWorker);
 const uniquePaths = [...new Set(paths)];
+const revision = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
 
 const files = uniquePaths.filter((file) => {
   if (!existsSync(path.join(root, file))) return false;
@@ -34,7 +35,7 @@ const files = uniquePaths.filter((file) => {
 const sections = [
   "# repsachess — исходники для проверки",
   "",
-  "Файлов: " + files.length + ". Снимок создан из текущего Git checkout.",
+  "Файлов: " + files.length + ". Git commit: " + revision + ". Снимок создан из чистого финального checkout.",
   "Все бинарные файлы исключены, включая PNG-иконки и WASM-бинарники; node_modules также исключён. Full Stockfish worker JavaScript включён. Для полного комплекта используйте исходный репозиторий.",
   ""
 ];

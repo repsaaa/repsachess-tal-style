@@ -77,6 +77,20 @@ export function readPrincipalVariation(fen, pv, maxPlies = 80) {
   return sans;
 }
 
+export function positionAfterUci(fen, uci) {
+  if (!/^[a-h][1-8][a-h][1-8][qrbn]?$/i.test(String(uci || ""))) {
+    throw new Error("Некорректный UCI-ход.");
+  }
+  const game = new Chess(fen);
+  const move = game.move({
+    from: uci.slice(0, 2).toLowerCase(),
+    to: uci.slice(2, 4).toLowerCase(),
+    promotion: uci[4]?.toLowerCase()
+  });
+  if (!move) throw new Error("UCI-ход не подходит к этой позиции.");
+  return game.fen();
+}
+
 export function groupMoveHistory(path) {
   const groups = [];
   for (const node of path || []) {
@@ -219,12 +233,12 @@ export function formatEvaluationDelta(best, candidate, sideToMove = "w") {
   return loss === 0 ? "0.00" : "−" + (loss / 100).toFixed(2);
 }
 
-export function evaluationSafetyLimit(best, maxLoss = 100) {
-  return Math.min(100, Math.max(0, Number(maxLoss) || 0));
+export function evaluationSafetyLimit(best, maxLoss = 50) {
+  return Math.min(50, Math.max(0, Number(maxLoss) || 0));
 }
 
 /** For cp/cp PV2, use the configured pawn threshold only. Mate scores keep outcome checks. */
-export function isSecondMoveWithinThreshold(best, second, maxLoss = 100) {
+export function isSecondMoveWithinThreshold(best, second, maxLoss = 50) {
   if (!best || !second || best.bound != null || second.bound != null) return false;
   if (best.mate != null || second.mate != null) return isCandidateSafe(best, second, maxLoss);
   if (!isFiniteScore(best.cp) || !isFiniteScore(second.cp)) return false;
@@ -248,7 +262,7 @@ export function wdlExpectedScoreLoss(best, candidate) {
   return Math.max(0, bestExpectedScore - candidateExpectedScore);
 }
 
-export function isCandidateSafe(best, candidate, maxLoss = 100) {
+export function isCandidateSafe(best, candidate, maxLoss = 50) {
   if (best?.bound || candidate?.bound) return false;
   const bestIsMate = best?.mate != null;
   const candidateIsMate = candidate?.mate != null;
@@ -273,7 +287,7 @@ export function isCandidateSafe(best, candidate, maxLoss = 100) {
 }
 
 /** Selects the lowest-ranked still-safe Stockfish alternative from #3 onward. */
-export function selectStockfishAlternative(lines, { expectedPvs, positionId, fen, maxLoss = 100 } = {}) {
+export function selectStockfishAlternative(lines, { expectedPvs, positionId, fen, maxLoss = 50 } = {}) {
   const count = expectedPvs ?? lines?.length;
   if (!isCompleteMultiPvSnapshot(lines, count, positionId, fen) || !isOrderedMultiPvPrefix(lines) || count < 3) return null;
   const baseline = lines[0];

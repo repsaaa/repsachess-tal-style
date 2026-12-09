@@ -58,6 +58,8 @@ async function openPage(viewport = { width: 390, height: 844 }, { cloud, touch =
   const context = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch, serviceWorkers: "block",
     ...(android ? { userAgent: "Mozilla/5.0 (Linux; Android 15; Mobile) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36 repsachess/0.2.23" } : {}) });
   const page = await context.newPage();
+  page.on("pageerror", (error) => console.error("Browser page error:", error.stack || error.message));
+  page.on("console", (message) => { if (message.type() === "error") console.error("Browser console error:", message.text()); });
   const cloudRequests = [];
   const updateRequests = [];
   await context.route("https://api.github.com/repos/repsaaa/repsachess-tal-style/releases/latest", async (route) => {
@@ -100,7 +102,7 @@ async function openPage(viewport = { width: 390, height: 844 }, { cloud, touch =
 }
 
 try {
-  // The configurable one-pawn cap applies to both the gray second move and
+  // The configurable half-pawn cap applies to both the gray second move and
   // the purple alternative; only a coherent real Stockfish prefix is used.
   {
     const { context, page } = await openPage({ width: 390, height: 844 }, { cloud: false });
@@ -111,25 +113,25 @@ try {
       worker.emitLine(10, 3, 98);
     });
     await page.waitForFunction(() => document.querySelector("#best-eval")?.textContent.includes("+2.00"));
-    assert.equal(await page.locator("#second-slot .second-item").count(), 0, "gray move is hidden above a 1.00-pawn loss");
+    assert.equal(await page.locator("#second-slot .second-item").count(), 0, "gray move is hidden above a 0.50-pawn loss");
     assert.equal(await page.locator(".move-arrow.arrow-second").count(), 0, "gray arrow follows the same above-limit rule");
-    assert.equal(await page.locator("#creative-slot .recommendation-item").count(), 0, "purple move is rejected above the 1.00-pawn limit");
+    assert.equal(await page.locator("#creative-slot .recommendation-item").count(), 0, "purple move is rejected above the 0.50-pawn limit");
     await context.close();
   }
 
-  // The gray PV2 uses the 1.00-pawn threshold even when WDL differs sharply.
+  // The gray PV2 uses the 0.50-pawn threshold even when WDL differs sharply.
   {
     const { context, page } = await openPage({ width: 390, height: 844 }, { cloud: false, localSearch: false });
     await page.waitForFunction(() => window.__fakeStockfish.workers.at(-1).go.length > 0);
     await page.evaluate(() => {
       const worker = window.__fakeStockfish.workers.at(-1);
       worker.emitLine(10, 1, 120, [800, 150, 50]);
-      worker.emitLine(10, 2, 21, [600, 150, 250]);
+      worker.emitLine(10, 2, 70, [600, 150, 250]);
     });
     await page.waitForFunction(() => document.querySelector("#second-slot .second-item"));
     await page.waitForFunction(() => document.querySelector(".move-arrow.arrow-second"));
     assert.equal(await page.locator("#second-slot .recommendation-move").innerText(), "d4",
-      "PV2 remains visible at 0.99 cp pawn loss despite a 20 point expected-WDL drop");
+      "PV2 remains visible at the exact 0.50 pawn boundary despite a large WDL drop");
     await context.close();
   }
   {
@@ -137,13 +139,27 @@ try {
     await page.evaluate(() => {
       const worker = window.__fakeStockfish.workers.at(-1);
       worker.emitLine(10, 1, 200);
-      worker.emitLine(10, 2, 100);
-      worker.emitLine(10, 3, 100);
+      worker.emitLine(10, 2, 150);
+      worker.emitLine(10, 3, 150);
     });
     await page.waitForFunction(() => document.querySelector("#creative-slot .recommendation-item"));
-    assert.equal(await page.locator("#second-slot .second-item").count(), 1, "gray move is shown at the 1.00-pawn boundary");
-    assert.equal(await page.locator(".move-arrow.arrow-second").count(), 1, "gray arrow is also shown at the 1.00-pawn boundary");
-    assert.equal(await page.locator("#creative-slot .recommendation-item").count(), 1, "purple move is shown at the 1.00-pawn boundary");
+    assert.equal(await page.locator("#second-slot .second-item").count(), 1, "gray move is shown at the 0.50-pawn boundary");
+    assert.equal(await page.locator(".move-arrow.arrow-second").count(), 1, "gray arrow is also shown at the 0.50-pawn boundary");
+    assert.equal(await page.locator("#creative-slot .recommendation-item").count(), 1, "purple move is shown at the 0.50-pawn boundary");
+    await context.close();
+  }
+
+  // White-to-move cards, number, and bar share White's perspective while keeping each PV's own score.
+  {
+    const { context, page } = await openPage({ width: 390, height: 844 }, { cloud: false, localSearch: false });
+    await page.waitForFunction(() => window.__fakeStockfish.workers.at(-1).go.length > 0);
+    await page.evaluate(() => { const worker = window.__fakeStockfish.workers.at(-1); worker.emitSnapshot(10, 10); worker.finish(); });
+    await page.waitForFunction(() => document.querySelector("#creative-slot .recommendation-item"));
+    assert.equal(await page.locator("#eval-value").innerText(), "+0.38");
+    assert.equal(await page.locator("#best-eval").innerText(), "+0.38 · белая перспектива · Stockfish 19 Full");
+    assert.equal(await page.locator("#second-slot .recommendation-eval").innerText(), "+0.36 · белая перспектива · Stockfish 19 Full");
+    assert.equal(await page.locator("#creative-slot .recommendation-eval").innerText(), "+0.20 · белая перспектива · Stockfish 19 Full",
+      "the purple card uses its selected safe PV's own score, not PV1 or PV3 by assumption");
     await context.close();
   }
 
@@ -213,16 +229,18 @@ try {
     await page.evaluate(() => { const worker = window.__fakeStockfish.workers.at(-1); worker.emitSnapshot(10, 10); worker.finish(); });
     await page.waitForFunction(() => document.querySelector("#best-move")?.textContent === "d5");
     assert.equal(await page.locator(".analysis-column .best-item").getAttribute("data-uci"), "d7d5");
-    assert.equal(await page.locator(".analysis-column .best-item .recommendation-eval").innerText(), "+0.38 · сторона хода · Stockfish 19 Full");
+    assert.equal(await page.locator(".analysis-column .best-item .recommendation-eval").innerText(), "−0.38 · белая перспектива · Stockfish 19 Full");
     assert.equal(await page.locator("#second-slot .second-item").getAttribute("data-uci"), "e7e5");
     assert.equal(await page.locator("#second-slot .recommendation-move").innerText(), "e5");
-    assert.equal(await page.locator("#second-slot .recommendation-eval").innerText(), "+0.36 · сторона хода · Stockfish 19 Full");
+    assert.equal(await page.locator("#second-slot .recommendation-eval").innerText(), "−0.36 · белая перспектива · Stockfish 19 Full");
     assert.equal(await page.locator("#creative-slot .creative-item").getAttribute("data-uci"), "h7h6");
     assert.equal(await page.locator(".move-arrow.arrow-best").getAttribute("data-uci"), "d7d5");
     assert.equal(await page.locator(".move-arrow.arrow-second").getAttribute("data-uci"), "e7e5");
     assert.equal(await page.locator(".move-arrow.arrow-creative").getAttribute("data-uci"), "h7h6");
     assert.equal(await page.locator("#best-line").innerText(), "d5 Nf3");
     assert.equal(await page.locator("#second-slot .recommendation-line").innerText(), "e5 Nf3");
+    assert.equal(await page.locator("#creative-slot .recommendation-eval").innerText(), "−0.20 · белая перспектива · Stockfish 19 Full",
+      "the purple card uses its selected safe PV's own score converted to White's perspective");
     assert.equal(await page.locator("#eval-value").innerText(), "−0.38",
       "black-to-move engine scores are displayed in White's perspective");
     const evalHeight = await page.locator(".eval-white-fill").evaluate((element) => element.style.height);
@@ -234,6 +252,38 @@ try {
     assert.notDeepEqual(await page.locator(".move-arrow.arrow-best").evaluate((element) => [element.getAttribute("x1"), element.getAttribute("y1")]), bestArrowStart,
       "rotating the board changes arrow coordinates while preserving its UCI candidate");
     assert.equal(await page.locator(".move-arrow.arrow-best").getAttribute("data-uci"), "d7d5");
+    const searchesBeforePreview = await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length);
+    await page.locator("[data-action='preview-position'][data-candidate='second']").click();
+    await page.waitForFunction(() => document.querySelector(".position-preview-banner")?.textContent.includes("e5"));
+    assert.equal(await page.locator('.board-column .square[data-square="e5"] .piece').count(), 1,
+      "the selected PV2 first move is applied to a copy of the current FEN");
+    assert.equal(await page.locator("#eval-value").innerText(), "−0.36", "preview keeps the selected line's white-perspective score");
+    assert.equal(await page.locator(".recommendation-footer strong").innerText(), "Ход чёрных", "preview does not change the main game's turn");
+    assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length), searchesBeforePreview,
+      "temporary PV preview starts no new search");
+    await page.locator("[data-action='return-position']").click();
+    assert.equal(await page.locator('.board-column .square[data-square="e5"] .piece').count(), 0, "return restores the actual game board");
+    assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length), searchesBeforePreview);
+    await page.locator("[data-action='preview-position'][data-candidate='best']").click();
+    await page.waitForFunction(() => document.querySelector(".position-preview-banner")?.textContent.includes("d5"));
+    assert.equal(await page.locator('.board-column .square[data-square="d5"] .piece').count(), 1, "best-card preview follows PV1");
+    assert.equal(await page.locator("#eval-value").innerText(), "−0.38", "PV1 score remains attached to its preview");
+    await page.locator("[data-action='return-position']").click();
+    await page.locator("[data-action='preview-position'][data-candidate='creative']").click();
+    await page.waitForFunction(() => document.querySelector(".position-preview-banner")?.textContent.includes("h6"));
+    assert.equal(await page.locator('.board-column .square[data-square="h6"] .piece').count(), 1, "purple-card preview follows its selected PV3+ line");
+    assert.equal(await page.locator("#eval-value").innerText(), "−0.20", "purple preview keeps its candidate's own score");
+    assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length), searchesBeforePreview,
+      "all three candidate previews avoid a new search");
+    const searchesBeforeActualMove = searchesBeforePreview;
+    await page.locator('.board-column .square[data-square="d7"]').click();
+    await page.locator('.board-column .square[data-square="d5"]').click();
+    await page.waitForFunction((count) => window.__fakeStockfish.workers.at(-1).go.length === count + 1, searchesBeforeActualMove);
+    assert.equal(await page.locator(".position-preview-banner").count(), 0, "a real game move clears the temporary preview");
+    assert.equal(await page.locator('.board-column .square[data-square="d5"] .piece').count(), 1, "the real move changes the party position");
+    assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.at(-1).commands.filter((command) => command.startsWith("position fen ")).at(-1)),
+      "position fen rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2",
+      "the next search uses the actual post-move FEN");
     await context.close();
   }
 
@@ -380,36 +430,46 @@ try {
     await context.close();
   }
 
-  // Board editor preview is local, and draft changes never contact Cloud Eval.
+  // Board editor only builds a position; Apply sends the exact FEN through one normal search.
   {
-    const { context, page, cloudRequests: requests } = await openPage({ width: 1365, height: 768 }, { cloud: true });
+    const { context, page, cloudRequests: requests } = await openPage({ width: 1365, height: 768 }, { cloud: true, localSearch: false });
     await page.waitForFunction(() => window.__fakeStockfish.workers.at(-1).go.length > 0);
     const requestCount = requests.length;
     const priorSearches = await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length);
     await page.getByRole("button", { name: "Создать позицию" }).click();
     await page.getByRole("dialog").waitFor();
-    await page.waitForFunction((count) => window.__fakeStockfish.workers.at(-1).go.length > count, priorSearches);
-    await page.evaluate(() => { const worker = window.__fakeStockfish.workers.at(-1); worker.emitSnapshot(10, 10); worker.finish(); });
-    await page.waitForFunction(() => document.querySelector("#editor-best-move")?.textContent === "e4");
-    assert.equal(await page.locator("#editor-second-slot .recommendation-line").innerText(), "d4 d5",
-      "editor preview shows the local second recommendation's SAN line");
-    assert.ok(await page.locator("#editor-creative-slot .recommendation-line").count(),
-      "editor preview shows the local creative continuation");
+    assert.equal(await page.locator(".editor-screen .history-panel, .editor-screen .board-controls, .editor-screen .recommendation-card, .editor-screen .recommendation-line, .editor-screen .arrow-overlay, .editor-screen #editor-preview-toggle").count(), 0,
+      "editor has no history, recommendations, PV hints, arrows, or engine preview control");
+    assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length), priorSearches,
+      "opening the editor starts no Stockfish search");
     assert.equal(requests.length, requestCount, "opening the editor makes no Cloud request");
+    await page.getByRole("button", { name: "Очистить" }).click();
+    await page.getByRole("button", { name: "Применить позицию и открыть анализ" }).click();
+    await page.waitForFunction(() => document.querySelector("#editor-error")?.textContent.length > 0);
+    assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length), priorSearches,
+      "invalid editor positions show an error without starting Stockfish");
+    await page.getByRole("button", { name: "Отменить" }).click();
     await page.getByRole("button", { name: "Переместить" }).click();
     await page.locator('.editor-board [data-square="e2"]').click();
     await page.locator('.editor-board [data-square="e4"]').click();
-    await page.waitForTimeout(350);
+    await page.getByRole("button", { name: "Ход чёрных" }).click();
     assert.equal(requests.length, requestCount, "editor draft positions are never queried in Cloud Eval");
+    assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length), priorSearches,
+      "draft edits do not start Stockfish searches");
     assert.equal(await page.locator("#editor-fen, [data-action='load-fen'], [data-action='copy-fen']").count(), 0,
       "the Board Editor contains no FEN import/copy controls");
     const searchesBeforeApply = await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length);
     await page.getByRole("button", { name: "Применить позицию и открыть анализ" }).click();
     await page.waitForFunction((count) => window.__fakeStockfish.workers.at(-1).go.length > count, searchesBeforeApply);
+    assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length), searchesBeforeApply + 1,
+      "Apply starts exactly one search");
     assert.equal(requests.length, requestCount, "applying a position still sends no Cloud request");
     assert.equal(await page.locator('.board-column .square[data-square="e4"] .piece').count(), 1,
       "the edited e4 pawn is applied to the analysis board");
     assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.at(-1)), "go depth 10");
+    assert.equal(await page.evaluate(() => window.__fakeStockfish.workers.at(-1).commands.filter((command) => command.startsWith("position fen ")).at(-1)),
+      "position fen rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
+      "Apply submits the exact manually assembled FEN including its selected side to move");
     await page.screenshot({ path: resolve(screenshots, "quick-editor-desktop.png"), fullPage: true });
     await context.close();
   }
@@ -447,7 +507,7 @@ try {
     const { context, page, updateRequests } = await openPage({ width: 1365, height: 768 }, { cloud: false });
     const updateButton = page.locator(".header-update-button");
     await updateButton.waitFor({ state: "visible" });
-    assert.match(await updateButton.getAttribute("aria-label"), /установлена версия 0\.2\.24/i);
+    assert.match(await updateButton.getAttribute("aria-label"), /установлена версия 0\.2\.25/i);
     assert.equal((await updateButton.innerText()).trim(), "Обновить");
     const searchesBefore = await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length);
     await updateButton.click();
@@ -460,7 +520,9 @@ try {
 
   // Android offers the newest signed release from the top-bar button without touching the current search.
   {
-    const { context, page, updateRequests } = await openPage({ width: 390, height: 844 }, { cloud: false, android: true });
+    const { context, page, updateRequests } = await openPage({ width: 390, height: 844 }, { cloud: false, android: true,
+      latestRelease: { tag_name: "v0.2.26", draft: false, prerelease: false,
+        assets: [{ name: "repsachess-android.apk", browser_download_url: "https://github.com/repsaaa/repsachess-tal-style/releases/download/v0.2.26/repsachess-android.apk" }] } });
     let updatePrompt = "";
     page.on("dialog", async (dialog) => { updatePrompt = dialog.message(); await dialog.dismiss(); });
     const updateButton = page.locator(".header-update-button");
@@ -468,11 +530,11 @@ try {
     assert.equal(updateRequests.length, 0, "Android release metadata is not fetched before the user taps");
     const searchesBefore = await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length);
     await updateButton.click();
-    await page.waitForFunction(() => document.querySelector(".header-update-button")?.textContent.includes("v0.2.25"));
+    await page.waitForFunction(() => document.querySelector(".header-update-button")?.textContent.includes("v0.2.26"));
     await page.waitForFunction(() => window.__fakeStockfish.workers.at(-1).go.length > 0);
     assert.equal(updateRequests.length, 1, "one tap performs exactly one current-release request");
     assert.equal(updateRequests[0].method, "GET");
-    assert.match(updatePrompt, /v0\.2\.25/, "the prompt names the newest release");
+    assert.match(updatePrompt, /v0\.2\.26/, "the prompt names the newer release");
     const searchesAfter = await page.evaluate(() => window.__fakeStockfish.workers.at(-1).go.length);
     assert.equal(searchesAfter, searchesBefore, "Android update lookup does not restart the engine");
     await context.close();

@@ -187,7 +187,7 @@ export class AnalysisController {
       expectedPvs: candidates.length,
       positionId: this.positionId,
       fen: this.fen,
-      maxLoss: Number.isFinite(Number(this.config.maxLoss)) ? Number(this.config.maxLoss) : 100
+      maxLoss: Number.isFinite(Number(this.config.maxLoss)) ? Math.min(50, Math.max(0, Number(this.config.maxLoss))) : 50
     });
     return Object.freeze({
       analysisId: this.analysisId,
@@ -226,7 +226,7 @@ export class AnalysisController {
       expectedPvs: candidates.length,
       positionId: this.positionId,
       fen: this.fen,
-      maxLoss: Number.isFinite(Number(this.config.maxLoss)) ? Number(this.config.maxLoss) : 100
+      maxLoss: Number.isFinite(Number(this.config.maxLoss)) ? Math.min(50, Math.max(0, Number(this.config.maxLoss))) : 50
     });
     const creative = safeAlternative ? Object.freeze({ ...safeAlternative }) : null;
     const finalDepth = partial ? Number(candidates[0]?.depth || this.progressDepth) : this.objectiveDepth;

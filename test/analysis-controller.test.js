@@ -139,14 +139,14 @@ test("rejects inverted Stockfish rank scores without replacing the prior visible
   assert.equal(controller.publishedSnapshot, visible);
 });
 
-test("second and creative recommendations honor the 1.00-pawn boundary in controller snapshots", () => {
+test("second and creative recommendations honor the 0.50-pawn boundary in controller snapshots", () => {
   const controller = new AnalysisController({ fen, config: { maxLoss: 100 }, targetDepth: 40 });
-  const atLimit = controller.acceptProgressLines(linesAt(5, [200, 100, 100]), 10);
+  const atLimit = controller.acceptProgressLines(linesAt(5, [200, 150, 150]), 10);
   assert.equal(atLimit.second.uci, "d2d4");
   assert.equal(atLimit.creative.uci, "g1f3");
 
   const outsideLimit = new AnalysisController({ fen, config: { maxLoss: 100 }, targetDepth: 40 });
-  const rejected = outsideLimit.acceptProgressLines(linesAt(5, [200, 99, 99]), 10);
+  const rejected = outsideLimit.acceptProgressLines(linesAt(5, [200, 149, 149]), 10);
   assert.equal(isSecondMoveWithinThreshold(rejected.best, rejected.second, 100), false,
     "the objective second line remains available for analysis, but UI hides it above the cp limit");
   assert.equal(rejected.creative, null);

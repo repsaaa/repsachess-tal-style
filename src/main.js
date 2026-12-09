@@ -5,7 +5,6 @@ import {
   evaluationBarFill,
   evaluationBarAnchor,
   formatWhitePerspectiveEvaluation,
-  formatSideToMoveEvaluation,
   groupMoveHistory,
   getPositionOutcome,
   isCandidateSafe,
@@ -14,6 +13,7 @@ import {
   isSecondMoveWithinThreshold,
   isValidMultiPvPrefix,
   positionFromEditor,
+  positionAfterUci,
   readPrincipalVariation,
   selectStockfishAlternative,
   validatePositionFen
@@ -51,11 +51,11 @@ engine.onProgress = (progress) => {
   renderEngineViews();
 };
 let toastTimer;
-let editorPreviewTimer;
 let deferredInstallPrompt = null;
 let serviceWorkerRegistration = null;
 let reloadAfterServiceWorkerUpdate = false;
 const boundSquares = new WeakSet();
+const boundActions = new WeakSet();
 let state = {
   root: null,
   current: null,
@@ -72,7 +72,7 @@ let state = {
   objectiveSecond: null,
   renderDeferred: false,
   engineStatus: "Загрузка Stockfish",
-  maxLoss: 100,
+  maxLoss: 50,
   // Cloud Eval is retained in the codebase but deliberately disabled in this
   // release. Ignore any legacy localStorage preference so no network request
   // can be enabled by an older installation's saved value.
@@ -90,6 +90,7 @@ let state = {
   fenDraft: "",
   fenImportError: "",
   editor: null,
+  positionPreview: null,
   pendingPromotion: null,
   menuOpen: false,
   updateStatus: "idle",
@@ -120,8 +121,18 @@ function analysisFen() {
   return state.modal === "editor" && state.editor ? editorFen() : currentFen();
 }
 
+function formatPositionEvaluation(candidate, fen = analysisFen()) {
+  let turn = "w";
+  try { turn = new Chess(fen).turn(); } catch { /* Invalid drafts have no visible engine score. */ }
+  return formatWhitePerspectiveEvaluation(candidate, turn);
+}
+
 function currentGame() {
   return new Chess(currentFen());
+}
+
+function boardGame() {
+  return state.positionPreview ? new Chess(state.positionPreview.fen) : currentGame();
 }
 
 function prepareResultPosition(fen) {
@@ -252,7 +263,7 @@ function currentPath() {
 
 function scoreToHeight(candidate) {
   let turn;
-  try { turn = new Chess(analysisFen()).turn(); } catch { return 50; }
+  try { turn = new Chess(state.positionPreview?.rootFen || analysisFen()).turn(); } catch { return 50; }
   return evaluationBarFill(candidate, turn) ?? 50;
 }
 
@@ -297,6 +308,11 @@ function arrowSvgContent() {
       '" y2="' + (point.y2 - dy / length * trimEnd + oy) + '" data-uci="' + escapeHtml(candidate.uci) + '" marker-end="url(#' + marker + ')" />'
     );
   };
+  if (state.positionPreview?.candidate) {
+    const nextMove = String(state.positionPreview.candidate.pv || "").trim().split(/\s+/)[1];
+    if (nextMove) add({ uci: nextMove }, "arrow-best arrow-preview", "arrow-blue");
+    return '<defs><marker id="arrow-blue" markerWidth="0.16" markerHeight="0.16" refX="0.12" refY="0.08" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L0.16,0.08 L0,0.16 z" fill="#4ba5ff"/></marker></defs>' + arrows.join("");
+  }
   const best = result?.best;
   const second = visibleSecondCandidate(result);
   const creative = result?.creative;
@@ -377,7 +393,7 @@ function boardMarkup(game, options = {}) {
     }
   }
   return '<div class="board-grid' + (editing ? " editor-board" : "") + '" data-board="true">' +
-    cells.join("") + ((!editing || state.editor.preview) ? arrowSvg() : "") + "</div>";
+    cells.join("") + (!editing ? arrowSvg() : "") + "</div>";
 }
 
 function syncBoardGrid(target, source) {
@@ -454,8 +470,9 @@ function secondRecommendationMarkup() {
   const continuation = principalVariationText(second);
   return '<div class="recommendation-item second-item" data-uci="' + escapeHtml(second.uci) + '"><span class="recommendation-label"><span class="legend-dot gray-dot"></span>Второй ход</span>' +
     '<strong class="recommendation-move">' + escapeHtml(moveSan(analysisFen(), second.uci)) + "</strong>" +
-    '<span class="recommendation-eval">' + escapeHtml(formatSideToMoveEvaluation(second)) + ' · сторона хода · ' + evaluationSourceLabel(result) + "</span>" +
-    (continuation ? '<span class="recommendation-line" aria-label="Линия второго хода">' + escapeHtml(continuation) + "</span>" : "") + "</div>";
+    '<span class="recommendation-eval">' + escapeHtml(formatPositionEvaluation(second)) + ' · белая перспектива · ' + evaluationSourceLabel(result) + "</span>" +
+    (continuation ? '<span class="recommendation-line" aria-label="Линия второго хода">' + escapeHtml(continuation) + "</span>" : "") +
+    '<button class="subtle-button preview-candidate" data-action="preview-position" data-candidate="second">Показать позицию после хода</button></div>';
 }
 
 function creativeRecommendationMarkup() {
@@ -470,9 +487,10 @@ function creativeRecommendationMarkup() {
   return '<div class="recommendation-item creative-item" data-uci="' + escapeHtml(candidate.uci) + '"><span class="recommendation-label"><span class="legend-dot violet-dot"></span>' +
     "Творческий ход</span>" +
     '<strong class="recommendation-move">' + escapeHtml(move) + "</strong>" +
-    '<span class="recommendation-eval">' + escapeHtml(formatSideToMoveEvaluation(candidate)) +
-    ' · сторона хода · ' + evaluationSourceLabel(result) + "</span>" +
-    (continuation ? '<span class="recommendation-line" aria-label="Линия творческого хода">' + escapeHtml(continuation) + "</span>" : "") + "</div>";
+    '<span class="recommendation-eval">' + escapeHtml(formatPositionEvaluation(candidate)) +
+    ' · белая перспектива · ' + evaluationSourceLabel(result) + "</span>" +
+    (continuation ? '<span class="recommendation-line" aria-label="Линия творческого хода">' + escapeHtml(continuation) + "</span>" : "") +
+    '<button class="subtle-button preview-candidate" data-action="preview-position" data-candidate="creative">Показать позицию после хода</button></div>';
 }
 
 function bestContinuationMarkup(result) {
@@ -480,21 +498,6 @@ function bestContinuationMarkup(result) {
   return continuation
     ? '<span class="recommendation-line" id="best-line" aria-label="Линия лучшего хода">' + escapeHtml(continuation) + "</span>"
     : '<span class="recommendation-line" id="best-line"></span>';
-}
-
-function editorAnalysisMarkup() {
-  const result = displayResult();
-  let turn = "w";
-  try { turn = new Chess(analysisFen()).turn(); } catch { /* Invalid drafts keep the editor usable. */ }
-  return '<section class="editor-analysis-card recommendation-card" aria-label="Рекомендации текущей позиции">' +
-    '<div class="panel-heading"><h2>Подсказки позиции</h2><span class="eval-state">' +
-    (result ? evaluationBarHasWdl(result.best, turn) ? "Шкала WDL" : "Шкала нейтральная · WDL нет" : "Ожидаем расчёт") + "</span></div>" +
-    '<div class="recommendation-item best-item" data-uci="' + escapeHtml(result?.best?.uci || "") + '"><span class="recommendation-label"><span class="legend-dot blue-dot"></span>Лучший ход</span>' +
-    '<strong class="recommendation-move" id="editor-best-move">' + escapeHtml(result?.best?.uci ? moveSan(analysisFen(), result.best.uci) : "—") + "</strong>" +
-    '<span class="recommendation-eval" id="editor-best-eval">' + escapeHtml(formatSideToMoveEvaluation(result?.best)) + ' · сторона хода · ' + evaluationSourceLabel(result) + "</span>" +
-    '<span class="recommendation-line" id="editor-best-line">' + escapeHtml(principalVariationText(result?.best)) + "</span></div>" +
-    '<div id="editor-second-slot">' + secondRecommendationMarkup() + "</div>" +
-    '<div id="editor-creative-slot">' + creativeRecommendationMarkup() + "</div></section>";
 }
 
 function cloudEvalMarkup() {
@@ -572,30 +575,32 @@ function renderEngineViews() {
 
   let game;
   try { game = new Chess(analysisFen()); } catch { game = currentGame(); }
+  const displayedCandidate = state.positionPreview?.candidate || result?.best;
+  const rootTurn = (() => { try { return new Chess(state.positionPreview?.rootFen || analysisFen()).turn(); } catch { return game.turn(); } })();
   const evaluation = rootElement.querySelector("#eval-value");
-  if (evaluation) evaluation.textContent = result ? formatWhitePerspectiveEvaluation(result.best, game.turn()) : "—";
+  if (evaluation) evaluation.textContent = displayedCandidate ? formatWhitePerspectiveEvaluation(displayedCandidate, rootTurn) : "—";
   const fill = rootElement.querySelector(".eval-white-fill");
   if (fill) {
-    fill.style.height = (result ? scoreToHeight(result.best) : 50) + "%";
+    fill.style.height = (displayedCandidate ? scoreToHeight(displayedCandidate) : 50) + "%";
     fill.classList.toggle("eval-from-top", state.flipped);
     fill.classList.toggle("eval-from-bottom", !state.flipped);
   }
   const evalBar = rootElement.querySelector(".evaluation-bar");
   if (evalBar) {
     evalBar.classList.toggle("eval-pending", !result);
-    const hasWdl = Boolean(result && evaluationBarHasWdl(result.best, game.turn()));
+    const hasWdl = Boolean(displayedCandidate && evaluationBarHasWdl(displayedCandidate, rootTurn));
     evalBar.classList.toggle("eval-wdl-missing", Boolean(result && !hasWdl));
     const source = result?.source === "lichess-cloud-eval" ? "Lichess Cloud Eval" : "Stockfish";
     const provisionalPrefix = result?.complete === false ? "Предварительно · " : "";
     evalBar.setAttribute("aria-label", !result ? "Ожидаем оценку" : provisionalPrefix + (hasWdl
       ? "шкала ожидаемого результата · WDL " + source
-      : "WDL недоступен · шкала нейтральная; числовая оценка " + formatWhitePerspectiveEvaluation(result.best, game.turn())));
-    evalBar.title = !result ? "Ожидаем оценку" : hasWdl
+      : "WDL недоступен · шкала нейтральная; числовая оценка " + formatWhitePerspectiveEvaluation(displayedCandidate, rootTurn)));
+    evalBar.title = !displayedCandidate ? "Ожидаем оценку" : hasWdl
       ? "Ожидаемый результат по WDL · " + source
       : "WDL не передан; шкала нейтральная. Числовая оценка остаётся оценкой " + source;
   }
   const evalState = rootElement.querySelector("#eval-state");
-  if (evalState) evalState.textContent = result
+  if (evalState) evalState.textContent = state.positionPreview ? "Оценка выбранной линии · Stockfish" : result
     ? (result.complete === false ? "Предварительно · " : "") + (evaluationBarHasWdl(result.best, game.turn()) ? "WDL · " + (result.source === "lichess-cloud-eval" ? "Lichess" : "Stockfish") : "WDL нет · шкала нейтральная")
     : "Ожидаем расчёт";
 
@@ -606,7 +611,7 @@ function renderEngineViews() {
       (state.arrowVisibility.second && visibleSecondCandidate(result)?.uci) ||
       (state.arrowVisibility.creative && result.creative?.uci));
     const editing = state.modal === "editor" && state.editor;
-    const showArrows = hasVisibleArrow && (!editing || state.editor.preview);
+    const showArrows = hasVisibleArrow && !editing;
     if (!overlay && showArrows) {
       board.insertAdjacentHTML("beforeend", arrowSvg());
       overlay = board.querySelector(".arrow-overlay");
@@ -618,40 +623,28 @@ function renderEngineViews() {
   if (bestMove) bestMove.textContent = result?.best?.uci ? moveSan(analysisFen(), result.best.uci) : "—";
   rootElement.querySelector(".analysis-column .best-item")?.setAttribute("data-uci", result?.best?.uci || "");
   const bestEval = rootElement.querySelector("#best-eval");
-  if (bestEval) bestEval.textContent = (result ? formatSideToMoveEvaluation(result.best) : "—") + " · сторона хода · " + evaluationSourceLabel(result);
+  if (bestEval) bestEval.textContent = (result ? formatPositionEvaluation(result.best, currentFen()) : "—") + " · белая перспектива · " + evaluationSourceLabel(result);
   const bestLine = rootElement.querySelector("#best-line");
   if (bestLine) bestLine.textContent = principalVariationText(result?.best);
-  const editorBestMove = rootElement.querySelector("#editor-best-move");
-  if (editorBestMove) editorBestMove.textContent = result?.best?.uci ? moveSan(analysisFen(), result.best.uci) : "—";
-  rootElement.querySelector(".editor-analysis-card .best-item")?.setAttribute("data-uci", result?.best?.uci || "");
-  const editorBestEval = rootElement.querySelector("#editor-best-eval");
-  if (editorBestEval) editorBestEval.textContent = (result ? formatSideToMoveEvaluation(result.best) : "—") + " · сторона хода · " + evaluationSourceLabel(result);
-  const editorBestLine = rootElement.querySelector("#editor-best-line");
-  if (editorBestLine) editorBestLine.textContent = principalVariationText(result?.best);
   const secondSlot = rootElement.querySelector("#second-slot");
   if (secondSlot) secondSlot.innerHTML = secondRecommendationMarkup();
-  const editorSecondSlot = rootElement.querySelector("#editor-second-slot");
-  if (editorSecondSlot) editorSecondSlot.innerHTML = secondRecommendationMarkup();
   const engineWaitSlot = rootElement.querySelector("#engine-wait-slot");
   if (engineWaitSlot) engineWaitSlot.innerHTML = engineWaitingMarkup();
   updateCloudEvalSlot();
   const creativeSlot = rootElement.querySelector("#creative-slot");
   if (creativeSlot) creativeSlot.innerHTML = creativeRecommendationMarkup();
-  const editorCreativeSlot = rootElement.querySelector("#editor-creative-slot");
-  if (editorCreativeSlot) editorCreativeSlot.innerHTML = creativeRecommendationMarkup();
   const analysisButton = rootElement.querySelector("[data-action='toggle-analysis']");
   if (analysisButton) {
     if (state.finalResult && !state.finalResult.partial) analysisButton.remove();
     else analysisButton.textContent = state.analysisPaused ? "Продолжить" : "Остановить анализ";
     analysisButton.setAttribute("aria-pressed", String(state.analysisPaused));
   }
-  const editorStatus = rootElement.querySelector("#editor-preview-state");
-  if (editorStatus && state.editor) editorStatus.textContent = state.editor.status || state.engineStatus;
   const editorError = rootElement.querySelector("#editor-error");
   if (editorError && state.editor) {
     editorError.textContent = state.editor.error || "";
     editorError.classList.toggle("hidden", !state.editor.error);
   }
+  attachHandlers();
   if (result?.creative && result.best && result.second &&
       board?.querySelector(".move-arrow.arrow-best") && board?.querySelector(".move-arrow.arrow-second") &&
       board?.querySelector(".move-arrow.arrow-creative")) {
@@ -698,14 +691,12 @@ function editorMarkup() {
     '<button class="subtle-button" data-action="editor-flip">Перевернуть</button>' +
     '<button class="subtle-button" data-action="editor-clear">Очистить</button>' +
     '<button class="subtle-button" data-action="editor-reset">Начальная позиция</button></div>' +
-    '<div class="editor-preview-state" id="editor-preview-state" role="status">' + escapeHtml(editor.status || (editor.preview ? "Предпросмотр анализа включён." : "Предпросмотр анализа выключен.")) + "</div>" +
-    editorAnalysisMarkup() + "</section>" +
+    "</section>" +
     '<aside class="editor-tools">' +
     '<div class="tool-section"><h3>Очередь хода</h3><div class="segmented">' +
     '<button data-turn="w" class="' + (editor.turn === "w" ? "active" : "") + '">Ход белых</button>' +
     '<button data-turn="b" class="' + (editor.turn === "b" ? "active" : "") + '">Ход чёрных</button></div>' +
-    '<label class="check-option editor-preview-toggle"><input id="editor-preview-toggle" type="checkbox"' + (editor.preview ? " checked" : "") +
-    '><span>Предпросмотр анализа</span></label></div>' +
+    "</div>" +
     '<div class="tool-section"><h3>Рокировка</h3>' + editorRights() + "</div>" +
     '<div class="tool-section"><h3>Взятие на проходе</h3><input class="text-field" id="editor-ep" maxlength="2" placeholder="—" value="' +
     escapeHtml(editor.ep === "-" ? "" : editor.ep) + '"><p class="field-hint">Например, e3</p></div>' +
@@ -721,8 +712,8 @@ function settingsMarkup() {
     '<p class="field-hint">Синий, серый и безопасный фиолетовый ходы появляются из согласованных линий поиска. Итог фиксируется после bestmove на целевой глубине. Cloud Eval временно выключен; запросы в сеть не отправляются.</p>' +
     '<div class="setting-row"><div><strong>Допустимая потеря</strong><span>Максимальная разница от лучшего хода</span></div>' +
     '<output id="loss-value">' + (state.maxLoss / 100).toFixed(2) + "</output></div>" +
-    '<input id="loss-control" type="range" min="0" max="100" step="5" value="' + state.maxLoss + '">' +
-    '<p class="field-hint">Ходы №2 и творческая альтернатива показываются в пределах 1.00 пешки; проверка WDL также сохраняется.</p>' +
+    '<input id="loss-control" type="range" min="0" max="50" step="5" value="' + Math.min(50, state.maxLoss) + '">' +
+    '<p class="field-hint">Ходы №2 и творческая альтернатива показываются в пределах 0.50 пешки; проверка WDL также сохраняется.</p>' +
     '<div class="tool-section"><h3>Стрелки</h3>' +
     [["best", "Синий · лучший ход"], ["second", "Серый · второй ход"], ["creative", "Фиолетовый · творческий ход"]].map(([key, label]) =>
       '<label class="check-option"><input type="checkbox" data-arrow="' + key + '"' + (state.arrowVisibility[key] ? " checked" : "") +
@@ -761,7 +752,7 @@ function renderBoardOnly() {
   const existing = rootElement.querySelector(".board-column > .board-and-eval .board-grid");
   if (!existing) return render();
   const template = document.createElement("template");
-  template.innerHTML = boardMarkup(currentGame());
+  template.innerHTML = boardMarkup(boardGame());
   syncBoardGrid(existing, template.content.firstElementChild);
 }
 
@@ -784,10 +775,6 @@ function syncEditorDom() {
   screen.querySelectorAll("[data-right]").forEach((input) => { input.checked = Boolean(editor.rights[input.dataset.right]); });
   const epInput = screen.querySelector("#editor-ep");
   if (epInput && document.activeElement !== epInput) epInput.value = editor.ep || "";
-  const preview = screen.querySelector("#editor-preview-toggle");
-  if (preview) preview.checked = Boolean(editor.preview);
-  const status = screen.querySelector("#editor-preview-state");
-  if (status) status.textContent = editor.status || state.engineStatus;
   const error = screen.querySelector("#editor-error");
   if (error) {
     error.textContent = editor.error || "";
@@ -805,12 +792,14 @@ function render() {
   if (state.modal === "editor" && syncEditorDom()) return;
   const result = displayResult();
   applyDisplayedSnapshot(result);
-  const game = currentGame();
-  const turn = game.turn() === "w" ? "Ход белых" : "Ход чёрных";
-  const height = result ? scoreToHeight(result.best) : 50;
-  const sideToMove = game.turn();
-  const hasWdl = Boolean(result && evaluationBarHasWdl(result.best, sideToMove));
-  const evalText = result ? formatWhitePerspectiveEvaluation(result.best, currentGame().turn()) : "—";
+  const game = boardGame();
+  const mainTurn = currentGame().turn();
+  const sideToMove = mainTurn;
+  const turn = mainTurn === "w" ? "Ход белых" : "Ход чёрных";
+  const displayedCandidate = state.positionPreview?.candidate || result?.best;
+  const height = displayedCandidate ? scoreToHeight(displayedCandidate) : 50;
+  const hasWdl = Boolean(displayedCandidate && evaluationBarHasWdl(displayedCandidate, mainTurn));
+  const evalText = displayedCandidate ? formatWhitePerspectiveEvaluation(displayedCandidate, mainTurn) : "—";
   const path = currentPath();
   const branches = state.current.children;
   const updateLabel = state.updateStatus === "checking" ? "Проверяем…" :
@@ -832,7 +821,8 @@ function render() {
     '<section class="page-heading"><div><p class="eyebrow">repsachess · АНАЛИЗ</p><h1>Шахматный анализ</h1></div>',
     '<div class="session-chip"><span class="session-icon">◈</span><span>Позиция этого сеанса</span></div></section>',
     '<section class="workspace"><div class="board-column"><div class="board-toolbar"><div class="turn-indicator"><span class="turn-dot ' + (sideToMove === "w" ? "white-turn" : "black-turn") + '"></span><span>' + turn + '</span></div></div>',
-    '<div class="board-and-eval"><div class="board-frame">' + boardMarkup(game) + '</div><div class="evaluation-column' + (state.flipped ? " board-flipped" : "") + '"><span class="eval-value" id="eval-value">' + escapeHtml(evalText) + '</span><span class="eval-state" id="eval-state">' + (result ? hasWdl ? "WDL · " + (result.source === "lichess-cloud-eval" ? "Lichess" : "Stockfish") : "WDL нет · шкала нейтральная" : "Ожидаем оценку") + '</span>',
+    (state.positionPreview ? '<div class="position-preview-banner" role="status">Предпросмотр после ' + escapeHtml(moveSan(currentFen(), state.positionPreview.candidate.uci)) + ' · оценка линии, без нового поиска <button class="subtle-button" data-action="return-position">Вернуться к исходной позиции</button></div>' : ""),
+    '<div class="board-and-eval"><div class="board-frame">' + boardMarkup(game) + '</div><div class="evaluation-column' + (state.flipped ? " board-flipped" : "") + '"><span class="eval-value" id="eval-value">' + escapeHtml(evalText) + '</span><span class="eval-state" id="eval-state">' + (state.positionPreview ? "Оценка выбранной линии · Stockfish" : result ? hasWdl ? "WDL · " + (result.source === "lichess-cloud-eval" ? "Lichess" : "Stockfish") : "WDL нет · шкала нейтральная" : "Ожидаем оценку") + '</span>',
     '<div class="evaluation-bar' + (result ? hasWdl ? "" : " eval-wdl-missing" : " eval-pending") + '" aria-label="' + (result ? hasWdl ? "Шкала WDL · " + evaluationSourceLabel(result) : "WDL недоступен · шкала нейтральная" : "Идёт анализ Stockfish") + '" title="' + (result ? hasWdl ? "Шкала ожидаемого результата по WDL" : "WDL не передан; числовая оценка не изменена" : "Ожидаем оценку") + '"><div class="eval-white-fill eval-from-' + evaluationBarAnchor(state.flipped) + '" style="height:' + height + '%"></div><div class="eval-center"></div></div>',
     '<span class="eval-side-label eval-white-label">БЕЛЫЕ</span><span class="eval-side-label eval-black-label">ЧЁРНЫЕ</span></div></div>',
     '<div class="board-controls"><button data-action="first" title="Начало" aria-label="Начало">|◀</button><button data-action="back" title="Назад" aria-label="Назад">←</button>',
@@ -847,7 +837,7 @@ function render() {
     '<aside class="analysis-column"><section class="recommendation-card"><div class="panel-heading"><div><p class="eyebrow">РЕКОМЕНДАЦИИ</p><h2>Подсказки</h2></div><button class="icon-button compact" data-action="open-settings" title="Настройки">⚙</button></div>',
     '<div class="recommendation-item best-item" data-uci="' + escapeHtml(state.best?.uci || "") + '"><span class="recommendation-label"><span class="legend-dot blue-dot"></span>Лучший ход</span>',
     '<strong class="recommendation-move" id="best-move">' + escapeHtml(state.best ? moveSan(currentFen(), state.best.uci) : "—") + '</strong>',
-    '<span class="recommendation-eval" id="best-eval">' + escapeHtml(formatSideToMoveEvaluation(state.best)) + ' · сторона хода · ' + evaluationSourceLabel(result) + "</span>" + bestContinuationMarkup(result) + "</div>",
+    '<span class="recommendation-eval" id="best-eval">' + escapeHtml(formatPositionEvaluation(state.best, currentFen())) + ' · белая перспектива · ' + evaluationSourceLabel(result) + "</span>" + bestContinuationMarkup(result) + '<button class="subtle-button preview-candidate" data-action="preview-position" data-candidate="best">Показать позицию после хода</button></div>',
     '<div id="engine-wait-slot">' + engineWaitingMarkup() + "</div>",
     '<div id="second-slot">' + secondRecommendationMarkup() + "</div>",
     '<div id="creative-slot">' + creativeRecommendationMarkup() + "</div>",
@@ -1136,181 +1126,16 @@ function openEditor() {
     error: "",
     undo: [],
     redo: [],
-    preview: true,
-    previewId: 0,
-    status: "Предпросмотр анализа включён."
+    status: ""
   };
   state.modal = "editor";
   state.menuOpen = false;
   render();
-  scheduleEditorPreview();
 }
 
 function editorFen() {
   const ep = state.editor.ep?.trim() || "-";
   return positionFromEditor(state.editor.board, state.editor.turn, state.editor.rights, ep, state.editor.halfmove, state.editor.fullmove);
-}
-
-function scheduleEditorPreview(delay = 280) {
-  const editor = state.editor;
-  if (!editor || state.modal !== "editor") return;
-  clearTimeout(editorPreviewTimer);
-  const previewId = ++editor.previewId;
-  engine.stop();
-  if (!editor.preview) {
-    editor.status = "Предпросмотр анализа выключен.";
-    renderEngineViews();
-    return;
-  }
-
-  let fen;
-  let positionId;
-  try {
-    fen = validatePositionFen(editorFen()).fen();
-    validateCastling(fen);
-    positionId = prepareResultPosition(fen);
-  } catch (error) {
-    state.resultPositionId = null;
-    state.analysisController = null;
-    state.finalResult = null;
-    state.candidates = [];
-    state.best = null;
-    state.second = null;
-    state.creative = null;
-    state.objectiveBest = null;
-    state.objectiveSecond = null;
-    editor.error = error.message || "Сначала исправьте позицию.";
-    editor.status = "Анализ приостановлен: позиция некорректна.";
-    renderEngineViews();
-    return;
-  }
-  const config = { profile: "progressive", depth: ANALYSIS_TARGET_DEPTH, maxLoss: state.maxLoss, engine: engine.profile };
-  const configKey = JSON.stringify(config);
-  if (state.finalResult?.source === "stockfish" && state.finalResult.positionId === positionId && state.finalResult.configKey === configKey) {
-    editor.error = "";
-    editor.status = "Предпросмотр · используется завершённый анализ этой позиции.";
-    renderEngineViews();
-    return;
-  }
-  if (state.finalResult?.source === "lichess-cloud-eval") state.finalResult = null;
-  if (state.latestPublishedSnapshot?.source === "lichess-cloud-eval") {
-    state.latestPublishedSnapshot = null;
-    applyDisplayedSnapshot(null);
-  }
-  const analysisId = ++state.analysisId;
-  if (state.latestPublishedSnapshot && state.latestPublishedSnapshot.configKey !== configKey) {
-    state.latestPublishedSnapshot = null;
-    applyDisplayedSnapshot(null);
-  }
-  const retainedSnapshot = state.latestPublishedSnapshot?.source === "stockfish" &&
-    state.latestPublishedSnapshot.positionId === positionId && state.latestPublishedSnapshot.configKey === configKey
-    ? state.latestPublishedSnapshot : null;
-  state.displayedDepthFloor = retainedSnapshot?.objectiveDepth || 0;
-  state.analysisController = new AnalysisController({
-    analysisId,
-    fen,
-    config,
-    targetDepth: ANALYSIS_TARGET_DEPTH
-  });
-  state.analysisController.setStatus("loading");
-  state.finalResult = null;
-  applyDisplayedSnapshot(retainedSnapshot);
-  const outcome = getPositionOutcome(new Chess(fen));
-  if (outcome && outcome.type !== "claimable-draw") {
-    state.latestPublishedSnapshot = null;
-    state.finalResult = null;
-    state.candidates = [];
-    state.best = null;
-    state.second = null;
-    state.creative = null;
-    editor.error = "";
-    editor.status = outcomeStatus(outcome) + " · анализ не требуется.";
-    renderEngineViews();
-    return;
-  }
-  editor.error = "";
-  editor.status = "Ожидаем стабильную позицию…";
-  renderEngineViews();
-  editorPreviewTimer = setTimeout(() => {
-    const activeEditor = state.editor;
-    const isCurrent = () => state.analysisId === analysisId && state.modal === "editor" && state.editor === activeEditor &&
-      activeEditor?.previewId === previewId && activeEditor.preview &&
-      (() => { try { return canonicalPositionId(editorFen()) === positionId; } catch { return false; } })();
-    if (!isCurrent()) return;
-    const onError = (message) => {
-      if (!isCurrent()) return;
-      state.analysisController?.fail(message || "Stockfish не смог проанализировать позицию.");
-      activeEditor.status = "Ошибка Stockfish";
-      state.engineStatus = "Ошибка движка";
-      renderEngineViews();
-      showToast(message || "Stockfish не смог проанализировать позицию.");
-    };
-    activeEditor.status = "Считаем Stockfish…";
-    const candidatePvs = Math.min(10, legalMoveCount(fen) || 1);
-    engine.requestAnalysis({
-      fen,
-      multipv: candidatePvs,
-      depth: ANALYSIS_TARGET_DEPTH,
-      onUpdate: (lines) => {
-        if (!isCurrent()) return;
-        const normalized = lines.map((line) => ({ ...line, fen, positionId, analysisId }));
-        const snapshot = state.analysisController?.acceptProgressLines(normalized, candidatePvs, analysisId);
-        if (!snapshot) return;
-        const displayed = retainStrongerSnapshot(state.latestPublishedSnapshot, snapshot, state.displayedDepthFloor);
-        if (displayed === snapshot) {
-          state.latestPublishedSnapshot = snapshot;
-          applyDisplayedSnapshot(snapshot);
-        }
-        activeEditor.status = "Предварительные линии Stockfish";
-        renderEngineViews();
-      },
-      onComplete: (lines, completion = {}) => {
-        if (!isCurrent()) return;
-        if (completion.partial) {
-          const partial = publishFinalResult("incomplete-multipv");
-          activeEditor.status = partial
-            ? "Поиск достиг 10 ply, MultiPV неполон · сохранены согласованные линии"
-            : "Поиск завершён · согласованный MultiPV не получен";
-          renderEngineViews();
-          return;
-        }
-        if (!acceptCandidateSnapshot(lines, fen, candidatePvs, analysisId) || !publishFinalResult()) {
-          state.analysisController?.fail("Stockfish не вернул валидный префикс линий на целевой глубине " + ANALYSIS_TARGET_DEPTH + " ply.");
-          activeEditor.status = "Ошибка расчёта Stockfish";
-          renderEngineViews();
-          return;
-        }
-        activeEditor.status = "Готово · Stockfish";
-        renderEngineViews();
-      },
-      onError,
-      onTimeout: (message) => {
-        if (!isCurrent()) return;
-        const partial = state.analysisController?.publishFinal({ reason: "hard-timeout" });
-        const timeoutResult = resolveSearchTimeoutResult(partial, state.latestPublishedSnapshot, positionId, configKey);
-        if (!timeoutResult) {
-          onError(message);
-          return;
-        }
-        if (timeoutResult.retained) {
-          state.finalResult = timeoutResult.result;
-          activeEditor.status = "Цель глубины не достигнута · сохранён предыдущий результат " + timeoutResult.result.objectiveDepth + " ply";
-          renderEngineViews();
-          return;
-        }
-        const displayed = retainStrongerSnapshot(state.latestPublishedSnapshot, timeoutResult.result, state.displayedDepthFloor);
-        state.finalResult = displayed;
-        if (displayed === partial) {
-          state.latestPublishedSnapshot = partial;
-          applyDisplayedSnapshot(partial);
-          activeEditor.status = "Цель глубины не достигнута · частичный результат";
-        } else {
-          activeEditor.status = "Цель глубины не достигнута · сохранён предыдущий результат " + displayed.objectiveDepth + " ply";
-        }
-        renderEngineViews();
-      }
-    });
-  }, delay);
 }
 
 function validateCastling(fen) {
@@ -1336,9 +1161,8 @@ function applyEditorPosition() {
     const game = validatePositionFen(fen);
     state.root = createNode(game.fen());
     state.current = state.root;
+    state.positionPreview = null;
     state.modal = null;
-    clearTimeout(editorPreviewTimer);
-    editorPreviewTimer = null;
     state.editor = null;
     state.selectedSquare = null;
     renderThenAnalyze({ force: true });
@@ -1349,6 +1173,7 @@ function applyEditorPosition() {
 }
 
 function addMove(from, to, promotion = "q") {
+  state.positionPreview = null;
   const game = currentGame();
   const legal = game.moves({ square: from, verbose: true }).filter((move) => move.to === to);
   if (!legal.length) {
@@ -1389,10 +1214,18 @@ function addMove(from, to, promotion = "q") {
 }
 
 function handleNormalSquare(square) {
+  const wasPreview = Boolean(state.positionPreview);
+  if (state.positionPreview) {
+    state.positionPreview = null;
+    state.selectedSquare = null;
+  }
   const game = currentGame();
   if (!state.selectedSquare) {
     const piece = game.get(square);
-    if (!piece || piece.color !== game.turn()) return;
+    if (!piece || piece.color !== game.turn()) {
+      if (wasPreview) render();
+      return;
+    }
     state.selectedSquare = square;
     renderBoardOnly();
     return;
@@ -1414,7 +1247,6 @@ function handleEditorSquare(square) {
     if (eraseEditorPiece(editor, square)) {
       editor.status = "Позиция изменена.";
       render();
-      scheduleEditorPreview();
     }
     return;
   }
@@ -1423,7 +1255,6 @@ function handleEditorSquare(square) {
     if (placeEditorPiece(editor, square, editor.tray)) {
       editor.status = "Позиция изменена.";
       render();
-      scheduleEditorPreview();
     }
     return;
   }
@@ -1436,7 +1267,6 @@ function handleEditorSquare(square) {
       if (moveEditorPiece(editor, editor.source, square)) {
         editor.status = "Позиция изменена.";
         render();
-        scheduleEditorPreview();
       }
     }
     return;
@@ -1469,6 +1299,7 @@ function flushDeferredRender() {
 
 function navigateTo(node) {
   if (!node) return;
+  state.positionPreview = null;
   state.current = node;
   state.selectedSquare = null;
   renderThenAnalyze();
@@ -1480,7 +1311,23 @@ function moveToEnd(node) {
   return cursor;
 }
 
-function handleAction(action) {
+function handleAction(action, candidateKey = null) {
+  if (action === "preview-position") {
+    const result = displayResult();
+    const candidate = candidateKey === "best" ? result?.best
+      : candidateKey === "second" ? visibleSecondCandidate(result)
+        : candidateKey === "creative" ? result?.creative : null;
+    if (!candidate?.uci) return;
+    try {
+      state.positionPreview = { fen: positionAfterUci(currentFen(), candidate.uci), candidate, rootFen: currentFen() };
+      state.selectedSquare = null;
+      return render();
+    } catch { return; }
+  }
+  if (action === "return-position") {
+    state.positionPreview = null;
+    return render();
+  }
   if (action === "toggle-analysis") return toggleAnalysisPause();
   if (action === "open-editor") return openEditor();
   if (action === "close-modal") {
@@ -1526,7 +1373,6 @@ function handleAction(action) {
   if (action === "editor-undo" || action === "editor-redo") {
     if (restoreEditorHistory(state.editor, action === "editor-undo" ? "undo" : "redo")) {
       render();
-      scheduleEditorPreview();
     }
     return;
   }
@@ -1540,7 +1386,6 @@ function handleAction(action) {
     state.editor.source = null;
     state.editor.error = "";
     const result = render();
-    scheduleEditorPreview();
     return result;
   }
   if (action === "editor-reset") {
@@ -1554,12 +1399,12 @@ function handleAction(action) {
     state.editor.source = null;
     state.editor.error = "";
     const result = render();
-    scheduleEditorPreview();
     return result;
   }
   if (action === "analyze-position") return applyEditorPosition();
   if (action === "reset-board") {
     state.menuOpen = false;
+    state.positionPreview = null;
     state.root = createNode(START_FEN);
     state.current = state.root;
     state.selectedSquare = null;
@@ -1579,6 +1424,7 @@ function handleAction(action) {
       const imported = validatePositionFen(text);
       state.root = createNode(imported.fen());
       state.current = state.root;
+      state.positionPreview = null;
       state.selectedSquare = null;
       state.pendingPromotion = null;
       state.modal = null;
@@ -1609,7 +1455,9 @@ function handleAction(action) {
 
 function attachHandlers() {
   rootElement.querySelectorAll("[data-action]").forEach((button) => {
-    button.addEventListener("click", () => handleAction(button.dataset.action));
+    if (boundActions.has(button)) return;
+    boundActions.add(button);
+    button.addEventListener("click", () => handleAction(button.dataset.action, button.dataset.candidate));
   });
 
   rootElement.querySelectorAll(".square").forEach((cell) => {
@@ -1679,7 +1527,6 @@ function attachHandlers() {
       if (!setEditorTurn(state.editor, button.dataset.turn)) return;
       state.editor.status = "Очередь хода изменена.";
       render();
-      scheduleEditorPreview();
     });
   });
 
@@ -1688,7 +1535,6 @@ function attachHandlers() {
       rememberEditorChange(state.editor);
       state.editor.rights[input.dataset.right] = input.checked;
       state.editor.status = "Права рокировки изменены.";
-      scheduleEditorPreview();
     });
   });
 
@@ -1717,20 +1563,12 @@ function attachHandlers() {
   });
   epInput?.addEventListener("input", () => {
     state.editor.ep = epInput.value.trim();
-    scheduleEditorPreview();
   });
   epInput?.addEventListener("change", () => { state.editor.epInputSnapshotTaken = false; });
   epInput?.addEventListener("blur", () => { state.editor.epInputSnapshotTaken = false; });
-  const previewInput = rootElement.querySelector("#editor-preview-toggle");
-  previewInput?.addEventListener("change", () => {
-    state.editor.preview = previewInput.checked;
-    state.editor.status = previewInput.checked ? "Предпросмотр анализа включён." : "Предпросмотр анализа выключен.";
-    scheduleEditorPreview(0);
-  });
-
   const loss = rootElement.querySelector("#loss-control");
   loss?.addEventListener("input", () => {
-    const formatted = (Number(loss.value) / 100).toFixed(2);
+    const formatted = (Math.min(50, Number(loss.value)) / 100).toFixed(2);
     rootElement.querySelector("#loss-value").value = formatted;
     rootElement.querySelector("#loss-value").textContent = formatted;
   });
@@ -1841,7 +1679,6 @@ function installKeyboardNavigation() {
 
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
-    clearTimeout(editorPreviewTimer);
     if (!state.finalResult && state.analysisController) {
       engine.stop();
       state.analysisId += 1;
@@ -1853,19 +1690,18 @@ document.addEventListener("visibilitychange", () => {
     }
     return;
   }
+  if (state.modal === "editor") return;
   if (state.analysisPaused) return;
   if (state.backgroundPaused) {
     state.backgroundPaused = false;
-    if (state.modal === "editor") scheduleEditorPreview(0);
-    else analyzeCurrent();
+    analyzeCurrent();
     return;
   }
   if (state.finalResult?.positionId === (() => { try { return canonicalPositionId(currentFen()); } catch { return null; } })()) {
     renderEngineViews();
     return;
   }
-  if (state.modal === "editor") scheduleEditorPreview(0);
-  else analyzeCurrent();
+  analyzeCurrent();
 });
 
 state.root = createNode(START_FEN);

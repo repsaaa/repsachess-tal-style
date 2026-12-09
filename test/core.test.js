@@ -12,6 +12,7 @@ import {
   formatWhitePerspectiveEvaluation,
   formatSideToMoveEvaluation,
   formatEvaluationDelta,
+  positionAfterUci,
   groupMoveHistory,
   getPositionOutcome,
   isCompleteMultiPvSnapshot,
@@ -56,7 +57,7 @@ test("parses UCI MultiPV score, depth, WDL and principal variation", () => {
   assert.equal(bound.bound, "upperbound");
 });
 
-test("formats centipawn and mate evaluations from the side-to-move perspective", () => {
+test("formats centipawn and mate evaluations in White's perspective", () => {
   assert.equal(formatEvaluation({ cp: 82 }), "+0.82");
   assert.equal(formatEvaluation({ cp: -82 }), "−0.82");
   assert.equal(formatEvaluation({ cp: 0 }), "0.00");
@@ -89,37 +90,60 @@ test("evaluation scale uses WDL only, handles side to move and stays neutral whe
   assert.equal(evaluationBarAnchor(false), "bottom");
 });
 
-test("black-to-move candidate text and evaluation bar use their declared perspectives", () => {
+test("white and black UCI scores convert to White's perspective only for display", () => {
+  assert.equal(formatWhitePerspectiveEvaluation({ cp: 38 }, "w"), "+0.38");
+  assert.equal(formatWhitePerspectiveEvaluation({ cp: -38 }, "w"), "−0.38");
+  assert.equal(formatWhitePerspectiveEvaluation({ cp: 38 }, "b"), "−0.38");
+  assert.equal(formatWhitePerspectiveEvaluation({ cp: -38 }, "b"), "+0.38");
+  assert.equal(positionAfterUci(startFen, "e2e4"), "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1");
+});
+
+test("black-to-move candidate text and evaluation bar use White's perspective", () => {
   const game = new Chess(startFen);
   game.move("e4");
   assert.equal(game.turn(), "b");
   const candidate = { cp: 700, mate: null, wdl: [700, 200, 100] };
-  assert.equal(formatSideToMoveEvaluation(candidate), "+7.00", "the candidate score describes Black's available move");
+  assert.equal(formatSideToMoveEvaluation(candidate), "+7.00", "raw UCI remains in the side-to-move perspective internally");
   assert.equal(formatEvaluation(candidate, game.turn()), "−7.00", "the numeric position score remains White-centric");
   assert.ok(Math.abs(evaluationBarFill(candidate, game.turn()) - 22.4) < 1e-9,
     "the white expected-result fill is consistent with the numeric white score");
   assert.equal(evaluationBarAnchor(true), "top", "board rotation changes only the white region's display anchor");
 });
 
-test("PV1 and PV2 from one black-to-move snapshot keep one score perspective through recommendation and bar formatting", () => {
+test("PV1, PV2 and PV3 keep their own scores when converted for black-to-move display", () => {
   const fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1";
   const positionId = canonicalPositionId(fen);
   const lines = [
     { fen, positionId, analysisId: 7, snapshotGeneration: 3, depth: 10, multipv: 1, uci: "d7d5", pv: "d7d5 e2e4", cp: -200, mate: null, wdl: [100, 200, 700], bound: null },
-    { fen, positionId, analysisId: 7, snapshotGeneration: 3, depth: 10, multipv: 2, uci: "e7e5", pv: "e7e5 e2e4", cp: -250, mate: null, wdl: [80, 220, 700], bound: null }
+    { fen, positionId, analysisId: 7, snapshotGeneration: 3, depth: 10, multipv: 2, uci: "e7e5", pv: "e7e5 e2e4", cp: -250, mate: null, wdl: [80, 220, 700], bound: null },
+    { fen, positionId, analysisId: 7, snapshotGeneration: 3, depth: 10, multipv: 3, uci: "c7c5", pv: "c7c5 d2d4", cp: -270, mate: null, wdl: [70, 200, 730], bound: null }
   ];
-  assert.equal(isCompleteMultiPvSnapshot(lines, 2, positionId, fen), true);
+  assert.equal(isCompleteMultiPvSnapshot(lines, 3, positionId, fen), true);
   assert.ok(lines.every((line) => line.analysisId === 7 && line.depth === 10 && line.snapshotGeneration === 3));
-  assert.deepEqual(lines.map((line) => line.uci), ["d7d5", "e7e5"], "rank, UCI move, score and PV stay paired");
-  assert.deepEqual(lines.map((line) => formatSideToMoveEvaluation(line)), ["−2.00", "−2.50"],
-    "both recommendation values use the same black-to-move UCI perspective");
-  assert.deepEqual(lines.map((line) => formatWhitePerspectiveEvaluation(line, "b")), ["+2.00", "+2.50"],
-    "the position score converts each PV exactly once to White's perspective");
+  assert.deepEqual(lines.map((line) => line.uci), ["d7d5", "e7e5", "c7c5"], "rank, UCI move, score and PV stay paired");
+  assert.deepEqual(lines.map((line) => formatWhitePerspectiveEvaluation(line, "b")), ["+2.00", "+2.50", "+2.70"],
+    "each recommendation converts its own PV once to White's perspective");
   const whiteFill = lines.map((line) => evaluationBarFill(line, "b"));
   assert.ok(Math.abs(whiteFill[0] - 77.6) < 1e-9 && Math.abs(whiteFill[1] - 78.52) < 1e-9,
     "the white portion of the WDL scale is calculated from each matching PV record");
   assert.equal(evaluationBarAnchor(false), "bottom");
   assert.equal(evaluationBarAnchor(true), "top", "board orientation changes the painted edge, not the numerical white value");
+});
+
+test("black-to-move raw ranking and the 50cp safety boundary stay in Stockfish perspective", () => {
+  const fen = startFen.replace(" w ", " b ");
+  const positionId = canonicalPositionId(fen);
+  const lines = ["d7d5", "e7e5", "c7c5"].map((uci, index) => ({
+    fen, positionId, depth: 10, multipv: index + 1,
+    cp: [100, 90, 50][index], mate: null, wdl: [400, 400, 200],
+    uci, pv: uci + " e2e4", bound: null
+  }));
+  assert.equal(isOrderedMultiPvPrefix(lines), true, "raw black-to-move scores remain highest-first");
+  assert.equal(isSecondMoveWithinThreshold(lines[0], lines[1], 500), true, "the gray move uses raw cp loss and the hard 50cp cap");
+  const creative = selectStockfishAlternative(lines, { expectedPvs: 3, fen, positionId, maxLoss: 500 });
+  assert.equal(creative.uci, "c7c5", "a 50cp loss is safe without sign inversion");
+  assert.equal(creative.loss, 50);
+  assert.equal(formatWhitePerspectiveEvaluation(creative, "b"), "−0.50", "only display converts the selected black line to White's view");
 });
 
 test("UCI MultiPV rank order uses side-to-move scores, mate distance, and WDL only when comparable", () => {
@@ -224,36 +248,36 @@ test("a forced loss cannot pass mixed-score safety using deceptively close WDL",
   ), false);
 });
 
-test("configured centipawn loss limit supports up to one pawn in near-equal positions", () => {
+test("configured centipawn loss limit is capped at half a pawn", () => {
   const best = { cp: 80, mate: null };
   const creative = { cp: 30, mate: null };
   assert.equal(evaluationSafetyLimit(best, 50), 50);
-  assert.equal(evaluationSafetyLimit(best, 100), 100);
-  assert.equal(evaluationSafetyLimit(best, 140), 100, "the configurable safety limit caps at 1.00 pawn");
+  assert.equal(evaluationSafetyLimit(best, 100), 50);
+  assert.equal(evaluationSafetyLimit(best, 140), 50, "the configurable safety limit cannot exceed 0.50 pawn");
   assert.equal(isCandidateSafe(best, creative, 50), true);
-  assert.equal(isCandidateSafe(best, { cp: 30, mate: null }, 60), true, "exactly 50 cp remains inside the configured limit");
+  assert.equal(isCandidateSafe(best, { cp: 30, mate: null }, 60), true, "exactly 50 cp remains inside the hard limit");
   assert.equal(formatEvaluationDelta(best, { cp: 30, mate: null }), "−0.50");
   assert.equal(isCandidateSafe(best, { cp: 19, mate: null }, 60), false, "the configured limit is still enforced");
   assert.equal(isCandidateSafe(best, { cp: 29, mate: null }, 50), false);
   assert.equal(evaluationSafetyLimit({ cp: 150, mate: null }, 50), 50);
   assert.equal(isCandidateSafe({ cp: 150, mate: null }, { cp: 100, mate: null }, 50), true);
-  assert.equal(isCandidateSafe({ cp: 150, mate: null }, { cp: 50, mate: null }, 100), true,
-    "a full 1.00-pawn gap is allowed by the revised creative/second-move limit");
-  assert.equal(isCandidateSafe({ cp: 150, mate: null }, { cp: 49, mate: null }, 100), false,
-    "a gap greater than 1.00 pawn remains unsafe");
+  assert.equal(isCandidateSafe({ cp: 150, mate: null }, { cp: 100, mate: null }, 100), true,
+    "the 0.50-pawn boundary is allowed even if configuration requests more");
+  assert.equal(isCandidateSafe({ cp: 150, mate: null }, { cp: 99, mate: null }, 100), false,
+    "a gap greater than 0.50 pawn remains unsafe");
 });
 
 test("PV2 uses only the configured centipawn limit while creative safety keeps WDL checks", () => {
   const best = { cp: 120, mate: null, wdl: [800, 150, 50] };
-  const underLimitLargeWdlDrop = { cp: 21, mate: null, wdl: [600, 150, 250] };
+  const underLimitLargeWdlDrop = { cp: 70, mate: null, wdl: [600, 150, 250] };
   assert.equal(isSecondMoveWithinThreshold(best, underLimitLargeWdlDrop, 100), true,
-    "PV2 remains visible when cp loss is 0.99 even though WDL falls by more than five points");
+    "PV2 remains visible at the 0.50 cp boundary even though WDL falls sharply");
   assert.equal(isCandidateSafe(best, underLimitLargeWdlDrop, 100), false,
     "creative candidates retain the existing WDL safety guard");
-  assert.equal(isSecondMoveWithinThreshold(best, { ...underLimitLargeWdlDrop, cp: 20 }, 100), true,
-    "exactly 1.00 pawn is included");
-  assert.equal(isSecondMoveWithinThreshold(best, { ...underLimitLargeWdlDrop, cp: 19 }, 100), false,
-    "more than 1.00 pawn is excluded");
+  assert.equal(isSecondMoveWithinThreshold(best, { ...underLimitLargeWdlDrop, cp: 70 }, 100), true,
+    "exactly 0.50 pawn is included");
+  assert.equal(isSecondMoveWithinThreshold(best, { ...underLimitLargeWdlDrop, cp: 69 }, 100), false,
+    "more than 0.50 pawn is excluded");
   assert.equal(isSecondMoveWithinThreshold({ mate: 3, cp: null, wdl: [700, 200, 100] },
     { mate: 5, cp: null, wdl: [680, 200, 120] }, 100), true,
     "same-outcome mate scores are checked as mates, never converted into centipawns");
@@ -374,13 +398,13 @@ test("Full engine failure is surfaced without silently switching engines", () =>
 });
 
 test("chooses the lowest-ranked safe quiet Stockfish alternative from #3 onward", () => {
-  const lines = completedLines(40, [40, 35, 18, -30]);
+  const lines = completedLines(40, [100, 95, 80, 50]);
   const selected = selectStockfishAlternative(lines, {
     expectedPvs: 4, positionId: canonicalPositionId(startFen), fen: startFen
   });
   assert.equal(selected.uci, "c2c4");
   assert.equal(selected.multipv, 4);
-  assert.equal(selected.loss, 70);
+  assert.equal(selected.loss, 50);
   assert.equal(selected.cp, lines[3].cp);
   assert.equal(selected.pv, lines[3].pv);
 });
