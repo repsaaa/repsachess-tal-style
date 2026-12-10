@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Chess } from "chess.js";
-import { START_FEN, canonicalPositionId, evaluationBarFill, formatWhitePerspectiveEvaluation, positionAfterUci } from "../src/core.js";
+import { START_FEN, canonicalPositionId, evaluationBarFill, formatWhitePerspectiveEvaluation, getTerminalPositionOutcome, positionAfterUci } from "../src/core.js";
 import { capturePlayedMoveEvaluation, evaluationForCurrentPosition, finalizeUnavailablePostMoveEvaluations,
   positionEvaluationForNode } from "../src/postMoveEvaluation.js";
 
@@ -84,6 +84,38 @@ test("mate child result retains actual mate and WDL without cp conversion", () =
   assert.equal(evaluation.line.cp, null);
   assert.equal(evaluation.line.mate, 3);
   assert.deepEqual(evaluation.line.wdl, [980, 20, 0]);
+});
+
+test("a played stalemating hint retains the actual terminal result without a fabricated score or PV", () => {
+  const sourceFen = "k7/8/2K5/1Q6/8/8/8/8 w - - 0 1";
+  const uci = "b5b6";
+  const resultingFen = positionAfterUci(sourceFen, uci);
+  const terminalOutcome = getTerminalPositionOutcome(resultingFen);
+  assert.deepEqual(terminalOutcome, { type: "stalemate", winner: null });
+  const candidate = {
+    fen: sourceFen, positionId: canonicalPositionId(sourceFen), analysisId: 7, configKey: CONFIG_KEY,
+    source: "stockfish", depth: 10, multipv: 1, uci, pv: uci, cp: 0, mate: null, wdl: null,
+    afterMoveStatus: "ready",
+    afterMoveEvaluation: {
+      sourceFen, sourcePositionId: canonicalPositionId(sourceFen), rootAnalysisId: 7, rootDepth: 10,
+      rootGeneration: 1, uci, resultingFen, resultingPositionId: canonicalPositionId(resultingFen),
+      engineVersion: ENGINE, configKey: CONFIG_KEY, depth: 10, line: null, terminalOutcome, moverColor: "w",
+      terminalHistoryFens: []
+    }
+  };
+  const result = { source: "stockfish", positionId: canonicalPositionId(sourceFen), configKey: CONFIG_KEY,
+    analysisId: 7, candidates: [candidate], best: candidate, second: null, creative: null };
+  const captured = capturePlayedMoveEvaluation(result, sourceFen, uci, resultingFen, CONFIG);
+  assert.ok(captured);
+  assert.equal(captured.line, null);
+  assert.equal(captured.terminalOutcome.type, "stalemate");
+  const node = makeNode(resultingFen, { fen: sourceFen }, uci, captured);
+  assert.equal(positionEvaluationForNode(node, resultingFen, CONFIG), captured);
+  assert.deepEqual(evaluationForCurrentPosition(node, resultingFen, CONFIG).candidate, {
+    terminalOutcome: { type: "stalemate", winner: null }
+  });
+  assert.equal(evaluationBarFill({ terminalOutcome }, "b"), 50);
+  assert.equal(formatWhitePerspectiveEvaluation({ terminalOutcome }, "b"), "Пат · ничья");
 });
 
 test("the current-FEN scale holds the played-line forecast through equal depth, then accepts a strictly deeper search", () => {

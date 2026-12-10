@@ -16,6 +16,12 @@ function isIntegerScore(value) {
 
 function formatScore(candidate, perspective) {
   if (!candidate) return "—";
+  if (candidate.terminalOutcome?.type === "checkmate") {
+    return "Мат · победа " + (candidate.terminalOutcome.winner === "w" ? "белых" : "чёрных");
+  }
+  if (candidate.terminalOutcome) {
+    return candidate.terminalOutcome.type === "stalemate" ? "Пат · ничья" : "Ничья";
+  }
   if (candidate.mate !== undefined && candidate.mate !== null) {
     const mate = Number(candidate.mate) * perspective;
     return mate > 0 ? "M" + mate : "−M" + Math.abs(mate);
@@ -45,6 +51,8 @@ export function evaluationBarAnchor(boardFlipped) {
 
 /** Convert root-side-to-move WDL to a White expected-score fill; null means WDL is absent. */
 export function evaluationBarFill(candidate, sideToMove = "w") {
+  if (candidate?.terminalOutcome?.type === "checkmate") return candidate.terminalOutcome.winner === "w" ? 96 : 4;
+  if (candidate?.terminalOutcome) return 50;
   if (!Array.isArray(candidate?.wdl) || candidate.wdl.length !== 3) return null;
   const values = candidate.wdl.map(Number);
   if (values.some((value) => !Number.isFinite(value) || value < 0)) return null;
@@ -343,6 +351,18 @@ export function getPositionOutcome(game, historyFens = []) {
   if (game.isDrawByFiftyMoves()) return { type: "claimable-draw", reason: "fifty-move-rule" };
   if (occurrences >= 3) return { type: "claimable-draw", reason: "threefold-repetition" };
   return null;
+}
+
+/** Return only outcomes that are already determined by the position itself.
+ * Claimable draws are deliberately excluded; no score or PV is synthesized. */
+export function getTerminalPositionOutcome(fenOrGame, historyFens = []) {
+  try {
+    const game = fenOrGame instanceof Chess ? fenOrGame : new Chess(fenOrGame);
+    const outcome = getPositionOutcome(game, historyFens);
+    if (!outcome || outcome.type === "claimable-draw") return null;
+    return outcome.winner === undefined && (outcome.type === "stalemate" || outcome.type === "draw")
+      ? { ...outcome, winner: null } : outcome;
+  } catch { return null; }
 }
 
 export function validatePositionFen(fen) {

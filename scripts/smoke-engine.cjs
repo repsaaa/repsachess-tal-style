@@ -114,6 +114,16 @@ function processLine(line) {
     send("position fen r1bq1rk1/ppp2ppp/2np1n2/2b1p3/2B1P3/2NP1N2/PPP2PPP/R1BQ1RK1 w - - 0 7", "go depth 8 searchmoves a1b1");
     return;
   }
+  if (line === "readyok" && stage === "ready-terminal-mate") {
+    stage = "terminal-mate";
+    send("position fen 7k/6Q1/6K1/8/8/8/8/8 b - - 0 1", "go depth 1");
+    return;
+  }
+  if (line === "readyok" && stage === "ready-terminal-stalemate") {
+    stage = "terminal-stalemate";
+    send("position fen k7/8/1QK5/8/8/8/8/8 b - - 0 1", "go depth 1");
+    return;
+  }
   if (line.startsWith("info depth") && (stage === "multipv" || stage === "black")) {
     const depth = Number(line.match(/\bdepth\s+(\d+)/)?.[1] || 0);
     const multipv = Number(line.match(/\bmultipv\s+(\d+)/)?.[1] || 1);
@@ -166,12 +176,20 @@ function processLine(line) {
     send("isready");
   } else if (stage === "root") {
     if (bestmove !== "a1b1" || !sawRestrictedPv) return finish(new Error("Full engine failed legal root-move verification for a1b1."));
+    stage = "ready-terminal-mate";
+    send("isready");
+  } else if (stage === "terminal-mate") {
+    if (bestmove !== "(none)") return finish(new Error("Full engine did not report no move for the checkmate test position."));
+    stage = "ready-terminal-stalemate";
+    send("isready");
+  } else if (stage === "terminal-stalemate") {
+    if (bestmove !== "(none)") return finish(new Error("Full engine did not report no move for the stalemate test position."));
     console.log("Stockfish 19 Full process smoke passed (Threads=1, Hash=128 MB, MultiPV=10, white/black depth-10 WDL snapshots, restricted root moves).");
     console.log("UCI ready in " + Math.round(uciReadyAt - startedAt) + " ms; white PV 1–10 at depth " + earlyDepth.depth +
       " in " + earlyDepth.elapsedMs + " ms after search start, " +
       Math.round(uciReadyAt - startedAt + earlyDepth.elapsedMs) + " ms from process launch (process/WebAssembly smoke, not browser or app UI timing).");
     console.log("Black-to-move PV 1–10 at depth " + blackDepth.depth + " in " + blackDepth.elapsedMs + " ms.");
-    console.log("Post-e4 child-position Full evaluation at depth " + childDepth.depth + " in " + childDepth.elapsedMs + " ms (single PV with WDL).");
+    console.log("Post-e4 child-position Full evaluation at depth " + childDepth.depth + " in " + childDepth.elapsedMs + " ms (single PV with WDL). Checkmate and stalemate both returned bestmove (none).");
     finish();
     child.stdin.end("quit\n");
   }

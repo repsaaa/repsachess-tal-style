@@ -1,5 +1,5 @@
 import { Chess } from "chess.js";
-import { isOrderedMultiPvPrefix } from "./core.js";
+import { getTerminalPositionOutcome, isOrderedMultiPvPrefix } from "./core.js";
 
 export function parseInfoLine(line) {
   if (!line.startsWith("info ")) return null;
@@ -237,7 +237,10 @@ export class UciEngine {
         };
         const bestmove = line.slice("bestmove ".length).trim().split(/\s+/)[0];
         const legalUciMoves = new Set(new Chess(completed.fen).moves({ verbose: true }).map((move) => move.lan));
-        if (bestmove === "(none)" && legalUciMoves.size === 0) completed.onComplete?.([], { partial: false, terminal: true });
+        if (bestmove === "(none)" && legalUciMoves.size === 0) completed.onComplete?.([], {
+          partial: false, terminal: true, terminalOutcome: getTerminalPositionOutcome(completed.fen),
+          fen: completed.fen, depth: completed.depth, analysisId: completed.analysisId
+        });
         else if (bestmove === "(none)" || !legalUciMoves.has(bestmove.toLowerCase()) ||
             (completed.rootMoves.length && !completed.rootMoves.includes(bestmove.toLowerCase())) ||
             [...completed.depthSnapshots.values()].flatMap((generations) => generations)

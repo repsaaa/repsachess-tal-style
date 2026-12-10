@@ -268,8 +268,10 @@ try {
     await page.waitForFunction(() => window.__fakeStockfish.workers.at(-1).go.length > 1,
       null, { timeout: 5000 });
     await page.locator('[data-action="toggle-analysis"]').click();
-    assert.match(await page.locator("#best-eval").innerText(), /Оценка после хода недоступна/,
-      "manual stop makes an uncompleted child evaluation terminal in the UI");
+    assert.match(await page.locator("#best-eval").innerText(), /Полного согласованного результата нет/,
+      "manual stop before the first fully ranked child set does not expose raw root recommendations");
+    assert.equal(await page.locator("#best-move").innerText(), "—",
+      "an unfinished root MultiPV is not published as a ranked best move");
     assert.doesNotMatch(await page.locator("#best-eval").innerText(), /анализируется/,
       "a stopped child job cannot remain falsely pending");
     await context.close();

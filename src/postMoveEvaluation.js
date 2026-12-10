@@ -1,13 +1,29 @@
 import { Chess } from "chess.js";
-import { canonicalPositionId, isCompleteMultiPvSnapshot, isValidStockfishLine, positionAfterUci } from "./core.js";
+import { canonicalPositionId, getTerminalPositionOutcome, isCompleteMultiPvSnapshot, isValidStockfishLine, positionAfterUci } from "./core.js";
 
 const ENGINE_VERSION = "Stockfish 19 Full";
 
 function freezeEvaluation(value) {
   return Object.freeze({
     ...value,
-    line: Object.freeze({ ...value.line, wdl: Array.isArray(value.line?.wdl) ? Object.freeze([...value.line.wdl]) : null })
+    line: value.line ? Object.freeze({ ...value.line, wdl: Array.isArray(value.line.wdl) ? Object.freeze([...value.line.wdl]) : null }) : null,
+    terminalOutcome: value.terminalOutcome ? Object.freeze({ ...value.terminalOutcome }) : null,
+    terminalHistoryFens: Array.isArray(value.terminalHistoryFens) ? Object.freeze([...value.terminalHistoryFens]) : null
   });
+}
+
+function validChildEvaluation(entry, resultId, resultFen, expectedTurn) {
+  if (!entry || entry.resultingPositionId !== resultId || canonicalPositionId(entry.resultingFen) !== resultId ||
+      (entry.moverColor != null && entry.moverColor !== expectedTurn)) return false;
+  if (entry.terminalOutcome) {
+    if (entry.line || entry.moverColor !== expectedTurn) return false;
+    const actual = getTerminalPositionOutcome(resultFen, entry.terminalHistoryFens || []);
+    return Boolean(actual && actual.type === entry.terminalOutcome.type && actual.winner === entry.terminalOutcome.winner &&
+      (actual.reason || null) === (entry.terminalOutcome.reason || null));
+  }
+  return Boolean(entry.line && entry.line.multipv === 1 && entry.line.depth === entry.depth &&
+    canonicalPositionId(entry.line.fen) === resultId && isCompleteMultiPvSnapshot([entry.line], 1, resultId, resultFen) &&
+    isValidStockfishLine(resultFen, entry.line, resultId));
 }
 
 /** Capture only an evaluated child FEN belonging to the exact hint the user played. */
@@ -31,10 +47,7 @@ export function capturePlayedMoveEvaluation(result, sourceFen, playedUci, result
         entry.configKey !== result.configKey || entry.sourcePositionId !== sourcePositionId ||
         canonicalPositionId(entry.sourceFen) !== sourcePositionId || entry.resultingPositionId !== resultingPositionId ||
         canonicalPositionId(entry.resultingFen) !== resultingPositionId || entry.depth !== recommendation.depth ||
-        !entry.line || entry.line.multipv !== 1 || entry.line.depth !== entry.depth ||
-        canonicalPositionId(entry.line.fen) !== resultingPositionId ||
-        !isCompleteMultiPvSnapshot([entry.line], 1, resultingPositionId, entry.resultingFen) ||
-        !isValidStockfishLine(entry.resultingFen, entry.line, resultingPositionId)) return null;
+        !validChildEvaluation(entry, resultingPositionId, normalizedResultFen, source.turn())) return null;
 
     return freezeEvaluation({
       ...entry,
@@ -59,9 +72,7 @@ export function positionEvaluationForNode(node, currentFen, config = {}) {
     if (currentPositionId !== nodePositionId || evaluation.resultingPositionId !== nodePositionId ||
         canonicalPositionId(evaluation.resultingFen) !== nodePositionId || evaluation.sourcePositionId !== parentPositionId ||
         canonicalPositionId(evaluation.sourceFen) !== parentPositionId || evaluation.uci !== expectedUci ||
-        evaluation.configKey !== JSON.stringify(config) || !evaluation.line || evaluation.line.multipv !== 1 ||
-        evaluation.line.depth !== evaluation.depth || canonicalPositionId(evaluation.line.fen) !== nodePositionId ||
-        !isValidStockfishLine(currentFen, evaluation.line, nodePositionId)) return null;
+        evaluation.configKey !== JSON.stringify(config) || !validChildEvaluation(evaluation, nodePositionId, currentFen, node.move.color)) return null;
     return evaluation;
   } catch { return null; }
 }
@@ -77,7 +88,8 @@ export function evaluationForCurrentPosition(node, currentFen, config = {}, sear
     searchResult.positionId === currentPositionId && searchResult.configKey === cached.configKey &&
     Number.isInteger(searchResult.objectiveDepth) && searchResult.objectiveDepth > 0;
   if (cached && (!comparableRootSearch || cached.depth >= Number(searchResult.objectiveDepth))) {
-    return Object.freeze({ candidate: cached.line, turn, cached, source: "stockfish" });
+    return Object.freeze({ candidate: cached.terminalOutcome ? { terminalOutcome: cached.terminalOutcome } : cached.line,
+      turn, cached, terminalOutcome: cached.terminalOutcome || null, source: "stockfish" });
   }
   return Object.freeze({ candidate: searchResult?.objectiveBest || searchResult?.best || null, turn, cached: null, source: searchResult?.source || null });
 }

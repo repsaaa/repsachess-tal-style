@@ -260,13 +260,17 @@ test("UCI handles a terminal position without an infinite analysis mode", () => 
   const runtime = installWorker();
   const engine = new UciEngine("stockfish.js");
   let result = null;
+  let details = null;
   try {
-    engine.requestAnalysis({ fen: MATE, depth: 40, onComplete: (lines) => { result = lines; } });
+    engine.requestAnalysis({ fen: MATE, depth: 40, onComplete: (lines, resultDetails) => { result = lines; details = resultDetails; } });
     const worker = runtime.workers[0];
     ready(engine, worker);
     assert.ok(worker.commands.includes("go depth 40"));
     worker.emit("bestmove (none)");
     assert.deepEqual(result, []);
+    assert.equal(details.terminal, true);
+    assert.deepEqual(details.terminalOutcome, { type: "checkmate", winner: "w" });
+    assert.equal(details.fen, MATE);
   } finally {
     engine.terminate();
     runtime.restore();

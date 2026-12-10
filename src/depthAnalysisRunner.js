@@ -1,15 +1,18 @@
 import { Chess } from "chess.js";
 import {
   canonicalPositionId,
+  MAX_WDL_EXPECTED_SCORE_LOSS,
   isCandidateSafe,
   isSecondMoveWithinThreshold,
   isCompleteMultiPvSnapshot,
   isOrderedMultiPvPrefix,
   isValidStockfishLine,
-  positionAfterUci
+  positionAfterUci,
+  getTerminalPositionOutcome
 } from "./core.js";
 
 export const ANALYSIS_DEPTH_BOUNDARIES = Object.freeze([2, 4, 6, 8, 10]);
+export const ANALYSIS_SEQUENCE_TIMEOUT_MS = 10 * 60 * 1000;
 const ENGINE_VERSION = "Stockfish 19 Full";
 
 function identity(line) {
@@ -45,34 +48,87 @@ export function rootMoverScoreFromChild(line) {
     wdl: Array.isArray(line.wdl) && line.wdl.length === 3
       ? [Number(line.wdl[2]), Number(line.wdl[1]), Number(line.wdl[0])]
       : null,
-    bound: line.bound ?? null
+    bound: line.bound ?? null,
+    outcome: line.mate == null ? null : Number(line.mate) === 0 ? "win" : Number(line.mate) > 0 ? "loss" : "win",
+    mateDistance: line.mate == null ? null : Math.abs(Number(line.mate))
   };
 }
 
-function mateRank(score) {
-  const mate = Number(score.mate);
-  return mate > 0 ? 100000 - mate : mate < 0 ? -100000 - mate : 0;
+function evaluationScore(candidate) {
+  const evaluation = candidate?.afterMoveEvaluation;
+  if (evaluation?.terminalOutcome) {
+    const outcome = evaluation.terminalOutcome.type === "checkmate"
+      ? (evaluation.terminalOutcome.winner === evaluation.moverColor ? "win" : "loss")
+      : "draw";
+    return { cp: null, mate: null, wdl: null, bound: null, outcome, terminal: true, mateDistance: 0 };
+  }
+  return rootMoverScoreFromChild(evaluation?.line);
 }
 
-function expectedScore(score) {
-  if (!Array.isArray(score?.wdl) || score.wdl.length !== 3) return null;
-  const values = score.wdl.map(Number);
-  const total = values.reduce((sum, value) => sum + value, 0);
-  if (values.some((value) => !Number.isFinite(value) || value < 0) || total <= 0) return null;
-  return (values[0] + values[1] / 2) / total;
+function scoreClass(score) {
+  if (score?.outcome === "win") return 3;
+  if (score?.outcome === "loss") return 1;
+  if (score?.outcome === "draw") return 2;
+  if (score?.mate != null && score.mate > 0) return 3;
+  if (score?.mate != null && score.mate < 0) return 1;
+  return 2; // cp and a proven draw share an ordering axis, with a draw at 0 cp.
 }
 
-function compareRootMoverScores(a, b) {
+/** Strict, transitive ordering in the root mover's perspective. Forced mates
+ * are ordered by outcome and mate distance, never by potentially tied WDL. */
+export function compareRootMoverScores(a, b) {
   const left = a.comparisonScore;
   const right = b.comparisonScore;
-  const leftMate = left.mate != null;
-  const rightMate = right.mate != null;
-  if (!leftMate && !rightMate) return Number(right.cp) - Number(left.cp);
-  if (leftMate && rightMate) return mateRank(right) - mateRank(left);
-  const leftWdl = expectedScore(left);
-  const rightWdl = expectedScore(right);
-  if (leftWdl == null || rightWdl == null) return null;
-  return rightWdl - leftWdl;
+  const leftClass = scoreClass(left);
+  const rightClass = scoreClass(right);
+  if (leftClass !== rightClass) return rightClass - leftClass;
+  if (leftClass === 3) return Number(left.mateDistance ?? Math.abs(left.mate)) - Number(right.mateDistance ?? Math.abs(right.mate));
+  if (leftClass === 1) return Number(right.mateDistance ?? Math.abs(right.mate)) - Number(left.mateDistance ?? Math.abs(left.mate));
+  const leftCp = left.outcome === "draw" ? 0 : Number(left.cp);
+  const rightCp = right.outcome === "draw" ? 0 : Number(right.cp);
+  return rightCp - leftCp;
+}
+
+function candidateIsSafe(best, candidate, maxLoss) {
+  const bestClass = scoreClass(best);
+  const candidateClass = scoreClass(candidate);
+  if (candidateClass > bestClass) return true;
+  if (candidateClass < bestClass) return false;
+  if (bestClass !== 2) {
+    if (best.mate == null || candidate.mate == null) return best.outcome === candidate.outcome;
+    return isCandidateSafe(best, candidate, maxLoss);
+  }
+  const bestCp = best.outcome === "draw" ? 0 : Number(best.cp);
+  const candidateCp = candidate.outcome === "draw" ? 0 : Number(candidate.cp);
+  const loss = Math.max(0, bestCp - candidateCp);
+  if (!Number.isFinite(loss) || loss > maxLoss) return false;
+  if (best.outcome === "draw" || candidate.outcome === "draw") {
+    const exactExpected = (score) => score.outcome === "draw" ? 0.5 : score.outcome === "win" ? 1 : score.outcome === "loss" ? 0 : null;
+    const scoreExpected = (score) => {
+      const exact = exactExpected(score);
+      if (exact !== null) return exact;
+      if (!Array.isArray(score.wdl) || score.wdl.length !== 3) return null;
+      const [wins, draws, losses] = score.wdl.map(Number);
+      const total = wins + draws + losses;
+      return total > 0 && [wins, draws, losses].every((value) => Number.isFinite(value) && value >= 0)
+        ? (wins + draws / 2) / total : null;
+    };
+    const bestExpected = scoreExpected(best);
+    const candidateExpected = scoreExpected(candidate);
+    return bestExpected !== null && candidateExpected !== null &&
+      bestExpected - candidateExpected <= MAX_WDL_EXPECTED_SCORE_LOSS + 1e-9;
+  }
+  return isCandidateSafe(best, candidate, maxLoss);
+}
+
+function secondCandidateIsSafe(best, candidate, maxLoss) {
+  // Ordinary PV1/PV2 scores use the configured cp boundary only. A mate or
+  // terminal result has no cp value, so require a safe comparable outcome.
+  if (best?.mate == null && candidate?.mate == null && !best?.terminal && !candidate?.terminal &&
+      best?.outcome == null && candidate?.outcome == null) {
+    return isSecondMoveWithinThreshold(best, candidate, maxLoss);
+  }
+  return candidateIsSafe(best, candidate, maxLoss);
 }
 
 /** Rank the checked root-MultiPV candidate pool using the same child-FEN
@@ -80,8 +136,7 @@ function compareRootMoverScores(a, b) {
  * not a proof over all legal moves. */
 export function rankEvaluatedCandidates(candidates, maxLoss = 50) {
   const evaluated = (candidates || []).map((candidate) => {
-    const line = candidate?.afterMoveEvaluation?.line;
-    const comparisonScore = rootMoverScoreFromChild(line);
+    const comparisonScore = evaluationScore(candidate);
     return comparisonScore ? { ...candidate, comparisonScore } : null;
   }).filter(Boolean);
   if (!evaluated.length) return { rankedCandidates: [], best: null, second: null, creative: null, comparable: true };
@@ -92,13 +147,14 @@ export function rankEvaluatedCandidates(candidates, maxLoss = 50) {
     }
   }
   if (!comparable) return { rankedCandidates: [], best: null, second: null, creative: null, comparable: false };
-  const rankedCandidates = evaluated.slice().sort((a, b) => compareRootMoverScores(a, b));
+  const rankedCandidates = evaluated.slice().sort((a, b) => compareRootMoverScores(a, b) ||
+    (Number(a.multipv) - Number(b.multipv)) || String(a.uci).localeCompare(String(b.uci)));
   const best = rankedCandidates[0] || null;
   const candidateSecond = rankedCandidates[1] || null;
-  const second = candidateSecond && isSecondMoveWithinThreshold(best.comparisonScore, candidateSecond.comparisonScore, maxLoss)
-    ? candidateSecond : null;
+  const secondSafe = candidateSecond && secondCandidateIsSafe(best.comparisonScore, candidateSecond.comparisonScore, maxLoss);
+  const second = secondSafe ? candidateSecond : null;
   const creative = best ? rankedCandidates.slice(2)
-    .filter((candidate) => isCandidateSafe(best.comparisonScore, candidate.comparisonScore, maxLoss))
+    .filter((candidate) => candidateIsSafe(best.comparisonScore, candidate.comparisonScore, maxLoss))
     .at(-1) || null : null;
   return { rankedCandidates, best, second, creative, comparable: true };
 }
@@ -109,7 +165,7 @@ export function rankEvaluatedCandidates(candidates, maxLoss = 50) {
  * has called onComplete.
  */
 export class ProgressiveAnalysisRunner {
-  constructor({ engine, evaluationCache = null, makeSnapshot = null, selectCandidates = () => null, onStage = () => {}, onFinal = () => {}, onError = () => {}, onTimeout = () => {}, onIncomplete = () => {} } = {}) {
+  constructor({ engine, evaluationCache = null, makeSnapshot = null, selectCandidates = () => null, onStage = () => {}, onFinal = () => {}, onError = () => {}, onTimeout = () => {}, onIncomplete = () => {}, analysisTimeoutMs = ANALYSIS_SEQUENCE_TIMEOUT_MS } = {}) {
     if (!engine || typeof engine.requestAnalysis !== "function") throw new TypeError("A UciEngine instance is required.");
     this.engine = engine;
     this.evaluationCache = evaluationCache || new Map();
@@ -120,14 +176,17 @@ export class ProgressiveAnalysisRunner {
     this.onError = onError;
     this.onTimeout = onTimeout;
     this.onIncomplete = onIncomplete;
+    this.analysisTimeoutMs = Math.max(1, Number(analysisTimeoutMs) || ANALYSIS_SEQUENCE_TIMEOUT_MS);
     this.generation = 0;
     this.active = null;
   }
 
-  start({ fen, multipv, analysisId, configKey, isCurrent = () => true } = {}) {
+  start({ fen, multipv, analysisId, configKey, historyFens = [], isCurrent = () => true } = {}) {
     this.cancel();
-    const token = { generation: ++this.generation, fen, analysisId, configKey, isCurrent, cancelled: false, lastPublished: null };
+    const token = { generation: ++this.generation, fen, analysisId, configKey, historyFens: [...historyFens], isCurrent, cancelled: false, lastPublished: null };
     this.active = token;
+    token.sequenceTimer = setTimeout(() => this.expireSequence(token), this.analysisTimeoutMs);
+    token.sequenceTimer?.unref?.();
     let game;
     try { game = new Chess(fen); } catch (error) {
       this.fail(token, error?.message || "Invalid root FEN.");
@@ -145,10 +204,30 @@ export class ProgressiveAnalysisRunner {
     const token = this.active;
     if (!token) return false;
     token.cancelled = true;
+    this.clearSequenceDeadline(token);
     this.active = null;
     this.generation += 1;
     this.engine.stop?.();
     return true;
+  }
+
+  clearSequenceDeadline(token) {
+    if (!token) return;
+    clearTimeout(token.sequenceTimer);
+    token.sequenceTimer = null;
+  }
+
+  expireSequence(token) {
+    if (!this.isLive(token)) return;
+    const previous = token.lastPublished;
+    token.cancelled = true;
+    this.active = null;
+    this.generation += 1;
+    this.clearSequenceDeadline(token);
+    this.engine.stop?.();
+    this.onTimeout("Достигнут общий предел времени последовательности Stockfish-поисков.", {
+      phase: "sequence", depth: previous?.objectiveDepth || 0, previous
+    });
   }
 
   isLive(token) {
@@ -158,6 +237,7 @@ export class ProgressiveAnalysisRunner {
     if (!current) {
       token.cancelled = true;
       this.active = null;
+      this.clearSequenceDeadline(token);
       this.generation += 1;
       this.engine.stop?.();
       return false;
@@ -167,6 +247,7 @@ export class ProgressiveAnalysisRunner {
 
   fail(token, message) {
     if (!this.isLive(token)) return;
+    this.clearSequenceDeadline(token);
     this.active = null;
     this.engine.stop?.();
     this.onError(message);
@@ -184,7 +265,7 @@ export class ProgressiveAnalysisRunner {
         if (details.partial || !validSnapshot(lines, token.expectedPvs, token.fen, depth)) {
           const final = token.stageIndex === ANALYSIS_DEPTH_BOUNDARIES.length - 1;
           this.onIncomplete({ depth, final, previous: token.lastPublished, analysisId: token.analysisId });
-          if (final) this.active = null;
+          if (final) { this.active = null; this.clearSequenceDeadline(token); }
           else {
             token.stageIndex += 1;
             this.runRootStage(token);
@@ -197,6 +278,7 @@ export class ProgressiveAnalysisRunner {
       onTimeout: (message) => {
         if (!this.isLive(token)) return;
         this.active = null;
+        this.clearSequenceDeadline(token);
         this.onTimeout(message || "Stockfish root search timed out.", { phase: "root", depth });
       }
     });
@@ -271,19 +353,35 @@ export class ProgressiveAnalysisRunner {
         creative: ranked.creative ? byId.get(identity(ranked.creative)) || null : null,
         rankedCandidates: Object.freeze(ranked.rankedCandidates.map((line) => byId.get(identity(line))).filter(Boolean)),
         rankingBasis: "post-move-stockfish",
-        rankingComplete: candidates.length === rootSnapshot.candidates.length && ranked.rankedCandidates.length === rootSnapshot.candidates.length,
+      rankingComplete: queue.length === rootSnapshot.candidates.length && ranked.rankedCandidates.length === rootSnapshot.candidates.length,
         rankingComparable: ranked.comparable,
         rankingCount: ranked.rankedCandidates.length,
         rankingPoolSize: rootSnapshot.candidates.length
       });
       const payload = Object.freeze({ snapshot, depth, final, rootLines: Object.freeze(rootLines.slice()), analysisId: token.analysisId, configKey: token.configKey });
-      token.lastPublished = snapshot;
+      const rankingComplete = snapshot.rankingComplete && snapshot.rankingComparable;
       if (final) {
         this.active = null;
-        this.onStage(payload);
-        this.onFinal(payload);
+        if (rankingComplete) {
+          const previous = token.lastPublished;
+          token.lastPublished = snapshot;
+          this.clearSequenceDeadline(token);
+          this.onStage(payload);
+          this.onFinal(Object.freeze({ ...payload, complete: true, previous }));
+        } else {
+          this.clearSequenceDeadline(token);
+          this.onIncomplete({ phase: "ranking", depth, final: true, rankingComplete: snapshot.rankingComplete,
+            rankingComparable: snapshot.rankingComparable, previous: token.lastPublished, analysisId: token.analysisId });
+          this.onFinal(Object.freeze({ ...payload, complete: false, previous: token.lastPublished }));
+        }
       } else {
-        this.onStage(payload);
+        if (rankingComplete) {
+          token.lastPublished = snapshot;
+          this.onStage(payload);
+        } else {
+          this.onIncomplete({ phase: "ranking", depth, final: false, rankingComplete: snapshot.rankingComplete,
+            rankingComparable: snapshot.rankingComparable, previous: token.lastPublished, analysisId: token.analysisId });
+        }
         token.stageIndex += 1;
         this.runRootStage(token);
       }
@@ -298,6 +396,16 @@ export class ProgressiveAnalysisRunner {
       try { resultingFen = positionAfterUci(token.fen, candidate.uci); }
       catch { candidate.afterMoveEvaluation = null; candidate.afterMoveStatus = "unavailable"; runNextChild(); return; }
       const resultingPositionId = canonicalPositionId(resultingFen);
+      const terminalHistoryFens = [...token.historyFens, token.fen];
+      const terminalOutcome = getTerminalPositionOutcome(resultingFen, terminalHistoryFens);
+      if (terminalOutcome) {
+        const moverColor = new Chess(token.fen).turn();
+        candidate.afterMoveEvaluation = this.childEvaluation(token, rootLines, candidate, resultingFen,
+          resultingPositionId, depth, null, terminalOutcome, moverColor, terminalHistoryFens);
+        candidate.afterMoveStatus = "ready";
+        runNextChild();
+        return;
+      }
       const cacheKey = JSON.stringify([resultingFen, ENGINE_VERSION, token.configKey, depth]);
       const cachedLine = this.evaluationCache.get(cacheKey);
       if (cachedLine && validScoreLine(cachedLine, resultingFen, depth)) {
@@ -350,7 +458,8 @@ export class ProgressiveAnalysisRunner {
     runNextChild();
   }
 
-  childEvaluation(token, rootLines, candidate, resultingFen, resultingPositionId, depth, line) {
+  childEvaluation(token, rootLines, candidate, resultingFen, resultingPositionId, depth, line, terminalOutcome = null, moverColor = null, terminalHistoryFens = []) {
+    moverColor ||= new Chess(token.fen).turn();
     return Object.freeze({
       sourceFen: token.fen,
       sourcePositionId: token.positionId,
@@ -363,7 +472,10 @@ export class ProgressiveAnalysisRunner {
       engineVersion: ENGINE_VERSION,
       configKey: token.configKey,
       depth,
-      line
+      line,
+      terminalOutcome: terminalOutcome ? Object.freeze({ ...terminalOutcome }) : null,
+      terminalHistoryFens: terminalOutcome ? Object.freeze([...terminalHistoryFens]) : null,
+      moverColor
     });
   }
 }
