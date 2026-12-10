@@ -12,6 +12,8 @@ let page;
 let context;
 const wasmRequests = [];
 const wasmRequestStarts = new WeakMap();
+const pageErrors = [];
+const failedRequests = [];
 
 const installCloudHitRoute = async (target) => {
   await target.route("https://lichess.org/api/cloud-eval**", async (route) => {
@@ -105,6 +107,8 @@ try {
       } catch { /* timing result below is still useful if response metadata is unavailable */ }
     });
     page = await context.newPage();
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    page.on("requestfailed", (request) => failedRequests.push({ url: request.url(), error: request.failure()?.errorText || "unknown" }));
     await page.addInitScript(workerProbe);
     if (cloudHitMode) await installCloudHitRoute(page);
     await page.goto("http://127.0.0.1:" + server.httpServer.address().port + basePath, { waitUntil: "domcontentloaded" });
@@ -127,6 +131,11 @@ try {
         .at(-1) || null;
       return {
         page: location.href,
+        documentTitle: document.title,
+        appRoot: document.querySelector("#app")?.innerText?.slice(0, 300) || null,
+        appRootHtmlLength: document.querySelector("#app")?.innerHTML?.length ?? null,
+        scripts: [...document.scripts].map((script) => script.src),
+        pageErrors: window.__benchPageErrors || [],
         isolated: crossOriginIsolated,
         hardwareConcurrency: navigator.hardwareConcurrency,
         deviceMemoryGiB: navigator.deviceMemory ?? null,
@@ -134,6 +143,9 @@ try {
         searchStartMs: Math.round(mark("search-start") ?? NaN),
         firstPv1Ms: Math.round(mark("first-valid-line") ?? NaN),
         firstPv123Ms: Math.round(mark("first-valid-pv-1-to-3") ?? NaN),
+        firstCompleteSnapshotMs: mark("first-complete-snapshot"),
+        firstCompleteSnapshotFromSearchMs: mark("first-complete-snapshot") === null || mark("search-start") === null
+          ? null : Math.round(mark("first-complete-snapshot") - mark("search-start")),
         firstBlueArrowAtMs: Math.round(mark("first-visible-blue-arrow") ?? NaN),
         firstGrayArrowAtMs: Math.round(mark("first-visible-gray-arrow") ?? NaN),
         firstPurpleArrowAtMs: Math.round(mark("first-visible-purple-arrow") ?? NaN),
@@ -143,6 +155,7 @@ try {
         firstBlueArrowMs: mark("first-visible-blue-arrow") === null || mark("search-start") === null ? null : Math.round(mark("first-visible-blue-arrow") - mark("search-start")),
         firstGrayArrowMs: mark("first-visible-gray-arrow") === null || mark("search-start") === null ? null : Math.round(mark("first-visible-gray-arrow") - mark("search-start")),
         firstPurpleArrowMs: mark("first-visible-purple-arrow") === null || mark("search-start") === null ? null : Math.round(mark("first-visible-purple-arrow") - mark("search-start")),
+        finalResultFromSearchMs: mark("analysis-complete") === null || mark("search-start") === null ? null : Math.round(mark("analysis-complete") - mark("search-start")),
         finalResultMs: mark("analysis-complete") === null || mark("search-start") === null ? null : Math.round(mark("analysis-complete") - mark("search-start")),
         resultSource: document.querySelector("#best-eval")?.textContent || "",
         cacheStatus: document.querySelector(".cloud-preview-message")?.textContent || "",
@@ -162,6 +175,8 @@ try {
       firstVisibleArrowWithin3s: report.firstBlueArrowMs !== null && report.firstBlueArrowMs <= 3000,
       resultObserved,
       wasmRequests: wasmRequests.slice(requestStart),
+      pageErrors: pageErrors.slice(),
+      failedRequests: failedRequests.slice(),
       ...report
     };
   }

@@ -26,6 +26,35 @@ function validChildEvaluation(entry, resultId, resultFen, expectedTurn) {
     isValidStockfishLine(resultFen, entry.line, resultId));
 }
 
+/** Return the actual terminal outcome of the current FEN, including repetition history. */
+export function terminalPositionEvaluation(fen, historyFens = []) {
+  try {
+    const terminalOutcome = getTerminalPositionOutcome(fen, historyFens);
+    if (!terminalOutcome) return null;
+    return Object.freeze({
+      candidate: Object.freeze({ terminalOutcome: Object.freeze({ ...terminalOutcome }) }),
+      turn: new Chess(fen).turn(),
+      cached: null,
+      terminalOutcome: Object.freeze({ ...terminalOutcome }),
+      source: "stockfish-terminal"
+    });
+  } catch { return null; }
+}
+
+/** Short provenance label for the score currently shown on the evaluation bar. */
+export function evaluationStatusText(evaluationView, result = null, hasWdl = false) {
+  if (evaluationView?.terminalOutcome) {
+    const outcome = evaluationView.terminalOutcome;
+    if (outcome.type === "checkmate") return "Текущая позиция · мат";
+    if (outcome.type === "stalemate") return "Текущая позиция · пат";
+    return "Текущая позиция · ничья";
+  }
+  if (evaluationView?.cached) return "Stockfish · сохранённый анализ этой позиции · глубина " + evaluationView.cached.depth;
+  if (result) return (result.complete === false ? "Предварительно · " : "") +
+    (hasWdl ? "WDL · Stockfish · глубина " + result.objectiveDepth : "WDL нет · шкала нейтральная");
+  return "Ожидаем оценку";
+}
+
 /** Capture only an evaluated child FEN belonging to the exact hint the user played. */
 export function capturePlayedMoveEvaluation(result, sourceFen, playedUci, resultingFen, config = {}) {
   if (!result || result.source !== "stockfish" || !playedUci || !Array.isArray(result.candidates)) return null;

@@ -189,6 +189,10 @@ try {
     assert.equal(await page.locator(".recommendation-line").count(), 3, "all three hint cards show their own legal SAN continuation");
     assert.equal(await page.locator(".move-arrow.arrow-second").count(), 1);
     assert.equal(await page.locator(".move-arrow.arrow-creative").count(), 1);
+    assert.equal(await page.evaluate(() => performance.getEntriesByName("repsachess:first-visible-safe-three-arrows").length), 1,
+      "the visible-three-arrows mark appears only after blue, gray, and violet SVG lines exist in the DOM");
+    assert.equal(await page.evaluate(() => performance.getEntriesByName("repsachess:first-complete-snapshot").length), 1,
+      "a coherent complete first ranked snapshot has its own measurement mark");
     await page.screenshot({ path: resolve(screenshots, "analysis-desktop-progressive.png"), fullPage: true });
 
     const beforeNext = await workerInfo(page);
@@ -218,6 +222,8 @@ try {
     await completeStage(page, 6);
     await completeStage(page, 8);
     await completeStage(page, 10);
+    assert.equal(await page.evaluate(() => performance.getEntriesByName("repsachess:analysis-complete").length), 1,
+      "the final-result mark is set after final recommendation rendering");
     const beforeMove = await workerInfo(page);
     const previousCachedWhiteScore = await page.locator("#best-eval").innerText();
     const searches = beforeMove.go.length;
@@ -274,6 +280,41 @@ try {
       "an unfinished root MultiPV is not published as a ranked best move");
     assert.doesNotMatch(await page.locator("#best-eval").innerText(), /анализируется/,
       "a stopped child job cannot remain falsely pending");
+    assert.doesNotMatch(await page.locator("#engine-wait-slot").innerText(), /Считаем позицию|продолжается/i,
+      "manual stop before a complete snapshot has a stopped status, not a running spinner");
+    await context.close();
+  }
+
+  // Current-position terminal evaluation is independent of saved move forecasts and board orientation.
+  {
+    const { context, page } = await openPage();
+    await page.locator('[data-action="import-fen"]').click();
+    await page.locator("#analysis-fen-input").fill("7k/5Q2/6K1/8/8/8/8/8 w - - 0 1");
+    await page.locator('[data-action="apply-fen"]').click();
+    const initialSearchCount = (await workerInfo(page)).go.length;
+    await page.locator('[data-square="f7"]').click();
+    await page.locator('[data-square="g7"]').click();
+    await page.waitForFunction(() => document.querySelector("#eval-value")?.textContent === "Мат · победа белых");
+    assert.equal(await page.locator(".eval-white-fill").evaluate((el) => el.style.height), "96%",
+      "a manually played mating move displays the actual terminal white win without a child-score cache");
+    assert.equal(await page.locator("#eval-state").innerText(), "Текущая позиция · мат",
+      "terminal score provenance describes the current position, not a played-hint forecast");
+    assert.match(await page.locator("#engine-wait-slot").innerText(), /Мат · победа белых/);
+    const terminalSearchCount = (await workerInfo(page)).go.length;
+    assert.ok(terminalSearchCount >= initialSearchCount);
+    await page.locator('[data-action="flip"]').first().click();
+    assert.equal(await page.locator("#eval-value").innerText(), "Мат · победа белых",
+      "flipping only changes the visual bar anchor, not terminal score perspective");
+    assert.equal(await page.locator(".eval-white-fill").evaluate((el) => el.style.height), "96%");
+    await page.locator('[data-action="back"]').click();
+    await page.waitForFunction(() => document.querySelector("#eval-value")?.textContent !== "Мат · победа белых");
+    await page.locator('[data-action="forward"]').click();
+    await page.waitForFunction(() => document.querySelector("#eval-value")?.textContent === "Мат · победа белых");
+    await page.locator(".header-create-button").click();
+    await page.locator('[data-action="analyze-position"]').first().click();
+    assert.equal(await page.locator("#eval-value").innerText(), "Мат · победа белых",
+      "applying the terminal Board Editor position derives the terminal scale from the current FEN");
+    assert.equal(await page.locator("#eval-state").innerText(), "Текущая позиция · мат");
     await context.close();
   }
 
@@ -292,7 +333,7 @@ try {
     await context.close();
   }
 
-  console.log("Browser E2E passed: coherent 2/4/6/8/10 stages, child-evaluation ranking, exact post-move forecasts, equal-depth retention, frozen final result, current-FEN scale, and editor apply.");
+  console.log("Browser E2E passed: coherent 2/4/6/8/10 stages, terminal current-position scale, DOM-verified arrow metrics, child-evaluation ranking, exact post-move forecasts, equal-depth retention, frozen final result, and editor apply.");
   console.log("Screenshots: " + screenshots);
 } finally {
   await browser.close();

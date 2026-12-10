@@ -121,7 +121,7 @@ function candidateIsSafe(best, candidate, maxLoss) {
   return isCandidateSafe(best, candidate, maxLoss);
 }
 
-function secondCandidateIsSafe(best, candidate, maxLoss) {
+export function secondCandidateIsSafe(best, candidate, maxLoss) {
   // Ordinary PV1/PV2 scores use the configured cp boundary only. A mate or
   // terminal result has no cp value, so require a safe comparable outcome.
   if (best?.mate == null && candidate?.mate == null && !best?.terminal && !candidate?.terminal &&

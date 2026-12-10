@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { Chess } from "chess.js";
 import { START_FEN, canonicalPositionId, evaluationBarFill, formatWhitePerspectiveEvaluation, getTerminalPositionOutcome, positionAfterUci } from "../src/core.js";
 import { capturePlayedMoveEvaluation, evaluationForCurrentPosition, finalizeUnavailablePostMoveEvaluations,
-  positionEvaluationForNode } from "../src/postMoveEvaluation.js";
+  evaluationStatusText, positionEvaluationForNode, terminalPositionEvaluation } from "../src/postMoveEvaluation.js";
 
 const CONFIG = { profile: "progressive", depth: 10, maxLoss: 50, engine: "full" };
 const CONFIG_KEY = JSON.stringify(CONFIG);
@@ -118,6 +118,31 @@ test("a played stalemating hint retains the actual terminal result without a fab
   assert.equal(formatWhitePerspectiveEvaluation({ terminalOutcome }, "b"), "Пат · ничья");
 });
 
+test("current-position evaluation reports actual terminal outcomes without a saved recommendation", () => {
+  const terminals = [
+    ["white wins by checkmate", "7k/6Q1/6K1/8/8/8/8/8 b - - 0 1", [], "checkmate", "Мат · победа белых", 96],
+    ["black wins by checkmate", "rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3", [], "checkmate", "Мат · победа чёрных", 4],
+    ["stalemate", "7k/5Q2/6K1/8/8/8/8/8 b - - 0 1", [], "stalemate", "Пат · ничья", 50],
+    ["automatic 75-move draw", "7k/8/8/8/8/8/8/KR6 w - - 150 1", [], "draw", "Ничья", 50],
+    ["automatic fivefold repetition", "7k/8/8/8/8/8/8/KR6 w - - 0 1",
+      ["7k/8/8/8/8/8/8/KR6 w - - 0 1", "7k/8/8/8/8/8/8/KR6 w - - 0 1",
+        "7k/8/8/8/8/8/8/KR6 w - - 0 1", "7k/8/8/8/8/8/8/KR6 w - - 0 1"], "draw", "Ничья", 50]
+  ];
+  for (const [label, fen, history, type, text, fill] of terminals) {
+    const view = terminalPositionEvaluation(fen, history);
+    assert.ok(view, label);
+    assert.equal(view.terminalOutcome.type, type, label);
+    assert.equal(view.candidate.cp, undefined, "no centipawn score is fabricated");
+    assert.equal(view.candidate.wdl, undefined, "no WDL is fabricated");
+    assert.equal(formatWhitePerspectiveEvaluation(view.candidate, view.turn), text, label);
+    assert.equal(evaluationBarFill(view.candidate, view.turn), fill, label);
+    assert.equal(evaluationBarFill(view.candidate, view.turn), evaluationBarFill(view.candidate, view.turn === "w" ? "b" : "w"),
+      "terminal score fill does not change with side-to-move display or board orientation");
+  }
+  assert.equal(terminalPositionEvaluation("7k/8/8/8/8/8/8/KR6 w - - 100 1"), null,
+    "claimable draws remain playable and are not represented as an automatic terminal result");
+});
+
 test("the current-FEN scale holds the played-line forecast through equal depth, then accepts a strictly deeper search", () => {
   const snapshot = makeSnapshot(START_FEN);
   const uci = snapshot.best.uci;
@@ -211,4 +236,13 @@ test("interrupted analysis closes pending child scores as unavailable and keeps 
   assert.equal(closed.best, closed.candidates[0]);
   assert.equal(closed.second, closed.candidates[1]);
   assert.equal(closed.creative, closed.candidates[2]);
+});
+
+test("terminal evaluation UI label identifies the current FEN, not a played-hint cache", () => {
+  const mate = terminalPositionEvaluation("7k/6Q1/6K1/8/8/8/8/8 b - - 0 1");
+  assert.equal(evaluationStatusText(mate), "Текущая позиция · мат");
+  const stalemate = terminalPositionEvaluation("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1");
+  assert.equal(evaluationStatusText(stalemate), "Текущая позиция · пат");
+  assert.equal(evaluationStatusText({ terminalOutcome: { type: "stalemate", winner: null } }), "Текущая позиция · пат");
+  assert.equal(evaluationStatusText({ terminalOutcome: { type: "draw", winner: null, reason: "75-move" } }), "Текущая позиция · ничья");
 });
