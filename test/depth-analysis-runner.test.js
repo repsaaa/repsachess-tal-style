@@ -66,8 +66,8 @@ class FakeEngine {
 
 function allThree(snapshot) { return [snapshot.best, snapshot.second, snapshot.candidates[2]]; }
 
-test("runs root depths then child FENs serially and publishes every coherent stage through depth 15", () => {
-  assert.deepEqual(ANALYSIS_DEPTH_BOUNDARIES, [3, 6, 9, 12, 15]);
+test("runs root depths then child FENs serially and publishes every coherent stage through depth 12", () => {
+  assert.deepEqual(ANALYSIS_DEPTH_BOUNDARIES, [3, 6, 9, 12]);
   const engine = new FakeEngine();
   const stages = [];
   const finals = [];
@@ -85,12 +85,12 @@ test("runs root depths then child FENs serially and publishes every coherent sta
       assert.equal(engine.maxRunning, 1, "the shared engine never has concurrent jobs");
     }
   }
-  assert.deepEqual(stages.map((s) => [s.depth, s.final]), [[3, false], [6, false], [9, false], [12, false], [15, true]]);
+  assert.deepEqual(stages.map((s) => [s.depth, s.final]), [[3, false], [6, false], [9, false], [12, true]]);
   assert.equal(finals.length, 1);
-  assert.equal(finals[0].depth, 15);
+  assert.equal(finals[0].depth, 12);
   assert.equal(finals[0].analysisId, "a1");
   assert.equal(finals[0].configKey, "full");
-  assert.equal(engine.calls.length, 20);
+  assert.equal(engine.calls.length, 16, "no root or child searches are queued after the depth-12 stage");
 });
 
 test("attaches only a child Stockfish score with exact source and resulting FEN provenance", () => {

@@ -52,8 +52,8 @@ test("parses UCI MultiPV score, depth, WDL and principal variation", () => {
   assert.equal(parsed.mate, null);
   assert.deepEqual(parsed.wdl, [390, 480, 130]);
   assert.equal(parsed.uci, "e2e4");
-  const bound = parseInfoLine("info depth 15 seldepth 21 multipv 2 score cp -33 upperbound pv d2d4 d7d5");
-  assert.equal(bound.seldepth, 21);
+  const bound = parseInfoLine("info depth 12 seldepth 17 multipv 2 score cp -33 upperbound pv d2d4 d7d5");
+  assert.equal(bound.seldepth, 17);
   assert.equal(bound.bound, "upperbound");
 });
 

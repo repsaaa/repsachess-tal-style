@@ -7,7 +7,7 @@ import {
   positionAfterUci
 } from "./core.js";
 
-export const ANALYSIS_DEPTH_BOUNDARIES = Object.freeze([3, 6, 9, 12, 15]);
+export const ANALYSIS_DEPTH_BOUNDARIES = Object.freeze([3, 6, 9, 12]);
 const ENGINE_VERSION = "Stockfish 19 Full";
 
 function identity(line) {

@@ -76,7 +76,15 @@ async function openPage(viewport = { width: 1366, height: 900 }, touch = false) 
   await page.addInitScript(installFakeWorker);
   await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
   await page.waitForFunction(() => window.__fakeStockfish?.workers.length > 0 && document.querySelector("#eval-state"));
-  await page.waitForFunction(() => window.__fakeStockfish.workers.at(-1).go.length > 0);
+  await page.waitForFunction(() => window.__fakeStockfish.workers.at(-1).go.length > 0).catch(async (error) => {
+    console.error("Initial analysis did not start:", await page.evaluate(() => ({
+      href: location.href,
+      status: document.querySelector("#eval-state")?.textContent,
+      best: document.querySelector("#best-eval")?.textContent,
+      workers: window.__fakeStockfish.workers.map((worker) => ({ commands: worker.commands.slice(-12), go: worker.go }))
+    })));
+    throw error;
+  });
   return { context, page };
 }
 
@@ -103,8 +111,10 @@ async function completeStage(page, depth, rootOptions = {}) {
   let observed = before.go.length;
   let childResponses = 0;
   for (let count = 0; count < 4; count += 1) {
-    await page.waitForFunction(({ workerIndex, observed }) => window.__fakeStockfish.workers[workerIndex]?.go.length > observed,
-      { workerIndex, observed });
+    const hasNextJob = await page.waitForFunction(({ workerIndex, observed }) => window.__fakeStockfish.workers[workerIndex]?.go.length > observed,
+      { workerIndex, observed }, { timeout: depth === 12 ? 1500 : 30000 }).then(() => true).catch(() => false);
+    if (!hasNextJob && depth === 12) break;
+    assert.ok(hasNextJob, `Stockfish schedules the next stage after depth ${depth}`);
     const current = await workerInfo(page);
     const job = current.go.at(-1);
     if (job.fen === rootFen && job.depth !== depth) break;
@@ -115,7 +125,6 @@ async function completeStage(page, depth, rootOptions = {}) {
     }, { depth });
     childResponses += 1;
     observed = current.go.length;
-    if (depth === 15 && childResponses >= 3) break;
   }
   await page.waitForFunction(({ depth }) => document.querySelector("#recommendation-depth")?.textContent.includes(String(depth)) ||
     document.querySelector("#best-eval")?.textContent.includes("глубина " + depth), { depth }, { timeout: 10000 }).catch(() => {});
@@ -148,11 +157,11 @@ try {
     await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emitLine(6, 1, 200));
     assert.equal(await page.locator(".move-arrow.arrow-best").getAttribute("data-uci"), oldArrow,
       "partial PV1 info cannot replace the last complete stage");
-    for (const depth of [6, 9, 12, 15]) await completeStage(page, depth);
-    assert.match(await page.locator("#best-eval").innerText(), /глубина 15/);
+    for (const depth of [6, 9, 12]) await completeStage(page, depth);
+    assert.match(await page.locator("#best-eval").innerText(), /глубина 12/);
     const frozenMove = await page.locator(".move-arrow.arrow-best").getAttribute("data-uci");
     const frozenEval = await page.locator("#eval-value").innerText();
-    assert.equal((await workerInfo(page)).go.at(-1).depth, 15, "no search is scheduled beyond target depth");
+    assert.equal((await workerInfo(page)).go.at(-1).depth, 12, "no search is scheduled beyond target depth");
     await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emit("info depth 30 multipv 1 score cp 999 pv d2d4"));
     assert.equal(await page.locator(".move-arrow.arrow-best").getAttribute("data-uci"), frozenMove);
     assert.equal(await page.locator("#eval-value").innerText(), frozenEval, "late messages cannot mutate the frozen result");
@@ -168,7 +177,6 @@ try {
     await completeStage(page, 6);
     await completeStage(page, 9);
     await completeStage(page, 12);
-    await completeStage(page, 15);
     const beforeMove = await workerInfo(page);
     const previousCachedWhiteScore = await page.locator("#best-eval").innerText();
     const searches = beforeMove.go.length;
@@ -180,8 +188,14 @@ try {
     assert.match(previousCachedWhiteScore, /после хода/);
     await completeStage(page, 3, { cp: -28, wdl: [400, 400, 200] });
     assert.equal(await page.locator("#eval-value").innerText(), "+0.77", "a shallower new root snapshot does not overwrite the deeper exact child-FEN evaluation");
+    await completeStage(page, 6);
+    await completeStage(page, 9);
+    await completeStage(page, 12, { cp: 45, wdl: [500, 300, 200] });
+    assert.equal(await page.locator("#eval-value").innerText(), "+0.77",
+      "an equal-depth root MultiPV evaluation does not overwrite the played hint's depth-12 child forecast");
+    assert.equal((await workerInfo(page)).go.at(-1).depth, 12, "the new-position search also stops after depth 12");
     const newBestSan = await page.locator("#best-move").innerText();
-    const newRootFen = (await workerInfo(page)).go.at(-1).fen;
+    const newRootFen = (await workerInfo(page)).go.filter((job) => job.multipv === 10).at(-1).fen;
     assert.ok(new Chess(newRootFen).moves().includes(newBestSan), "new recommendations are legal moves from the new current FEN");
     await context.close();
   }
@@ -234,7 +248,7 @@ try {
     await context.close();
   }
 
-  console.log("Browser E2E passed: coherent 3/6/9/12/15 stages, exact post-move child evaluations, frozen final result, current-FEN scale, and editor apply.");
+  console.log("Browser E2E passed: coherent 3/6/9/12 stages, exact post-move child evaluations, equal-depth forecast retention, frozen final result, current-FEN scale, and editor apply.");
   console.log("Screenshots: " + screenshots);
 } finally {
   await browser.close();

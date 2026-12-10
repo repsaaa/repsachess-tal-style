@@ -34,7 +34,7 @@ if (window.top !== window.self) {
   throw new Error("repsachess embedding is blocked.");
 }
 const fullEngineUrl = APP_BASE_PATH + "engine/full/stockfish-19-single.js";
-const ANALYSIS_TARGET_DEPTH = 15;
+const ANALYSIS_TARGET_DEPTH = 12;
 const APP_VERSION = __APP_VERSION__;
 const engine = new UciEngine(fullEngineUrl);
 const lichessCloudEval = new LichessCloudEvalClient();
@@ -1044,7 +1044,7 @@ function analyzeCurrent() {
     if (!isCurrentAnalysis()) return;
     const expectedPvs = Math.min(10, game.moves().length || 1);
     markStartupOnce("search-start");
-    state.engineStatus = "Stockfish 19 Full · цель 15 ply";
+    state.engineStatus = "Stockfish 19 Full · цель 12 ply";
     renderEngineViews();
     const makeSnapshot = (rootLines, depth) => {
       if (!isCurrentAnalysis() || cloudWon) return null;
@@ -1065,7 +1065,7 @@ function analyzeCurrent() {
         if (!isCurrentAnalysis() || cloudWon) return;
         if (final) {
           if (!publishFinalResult()) {
-            state.analysisController?.fail("Не удалось зафиксировать полный MultiPV на глубине 15 ply.");
+            state.analysisController?.fail("Не удалось зафиксировать полный MultiPV на глубине 12 ply.");
             state.engineStatus = "Ошибка Stockfish";
             renderEngineViews();
             return;
@@ -1075,7 +1075,7 @@ function analyzeCurrent() {
             creative: snapshot.creative, candidates: snapshot.candidates });
           state.latestPublishedSnapshot = state.finalResult;
           applyDisplayedSnapshot(state.finalResult);
-          state.engineStatus = "Анализ завершён · Stockfish 19 Full · 15 ply";
+          state.engineStatus = "Анализ завершён · Stockfish 19 Full · 12 ply";
           markStartupOnce("analysis-complete");
         } else {
           const displayed = retainStrongerSnapshot(state.latestPublishedSnapshot, snapshot, state.displayedDepthFloor);
@@ -1084,7 +1084,7 @@ function analyzeCurrent() {
             state.displayedDepthFloor = depth;
             applyDisplayedSnapshot(snapshot);
           }
-          state.engineStatus = "Stockfish 19 Full · согласованный снимок " + depth + "/15 ply";
+          state.engineStatus = "Stockfish 19 Full · согласованный снимок " + depth + "/12 ply";
         }
         renderEngineViews();
         if (snapshot.best) markStartupOnce("first-valid-line");
@@ -1098,7 +1098,7 @@ function analyzeCurrent() {
       onFinal: ({ snapshot }) => {
         if (!isCurrentAnalysis() || cloudWon) return;
         if (!state.finalResult) {
-          state.analysisController?.fail("Финальный снимок глубины 15 ply не опубликован.");
+          state.analysisController?.fail("Финальный снимок глубины 12 ply не опубликован.");
           state.engineStatus = "Ошибка Stockfish";
           renderEngineViews();
         }
@@ -1134,7 +1134,7 @@ function analyzeCurrent() {
         }
         state.engineStatus = detail.phase === "child"
           ? "Не удалось завершить оценку позиции после хода · показан последний согласованный набор"
-          : "Цель 15 ply не достигнута · сохранён последний согласованный результат";
+          : "Цель 12 ply не достигнута · сохранён последний согласованный результат";
         renderEngineViews();
       }
     });
