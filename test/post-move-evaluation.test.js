@@ -1,0 +1,161 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { Chess } from "chess.js";
+import { START_FEN, canonicalPositionId, positionAfterUci } from "../src/core.js";
+import { capturePlayedMoveEvaluation, evaluationForCurrentPosition, finalizeUnavailablePostMoveEvaluations,
+  positionEvaluationForNode } from "../src/postMoveEvaluation.js";
+
+const CONFIG = { profile: "progressive", depth: 15, maxLoss: 50, engine: "full" };
+const CONFIG_KEY = JSON.stringify(CONFIG);
+const ENGINE = "Stockfish 19 Full";
+
+function legalFirstUci(fen) {
+  return new Chess(fen).moves({ verbose: true })[0].lan;
+}
+
+function evaluatedChild(fen, uci, cp, wdl, mate = null) {
+  const resultingFen = positionAfterUci(fen, uci);
+  const resultingPositionId = canonicalPositionId(resultingFen);
+  const reply = legalFirstUci(resultingFen);
+  return {
+    sourceFen: new Chess(fen).fen(), sourcePositionId: canonicalPositionId(fen),
+    rootAnalysisId: 7, rootDepth: 6, rootGeneration: 1, uci,
+    resultingFen, resultingPositionId, engineVersion: ENGINE, configKey: CONFIG_KEY, depth: 6,
+    line: { fen: resultingFen, positionId: resultingPositionId, analysisId: 7, depth: 6, multipv: 1,
+      uci: reply, pv: reply, cp, mate, wdl }
+  };
+}
+
+function makeSnapshot(fen) {
+  const moves = new Chess(fen).moves({ verbose: true }).slice(0, 3);
+  const positionId = canonicalPositionId(fen);
+  const cpValues = [23, 18, 15];
+  const candidates = moves.map((move, index) => {
+    const childFen = positionAfterUci(fen, move.lan);
+    return {
+      fen, positionId, analysisId: 7, configKey: CONFIG_KEY, source: "stockfish", depth: 6,
+      multipv: index + 1, uci: move.lan, pv: move.lan, cp: cpValues[index], mate: null,
+      wdl: [620 - index * 20, 280 + index * 20, 100],
+      afterMoveEvaluation: evaluatedChild(fen, move.lan, [70, 40, 20][index], [700, 200, 100])
+    };
+  });
+  return { source: "stockfish", positionId, configKey: CONFIG_KEY, objectiveDepth: 6,
+    analysisId: 7, expectedPvs: candidates.length, candidates, best: candidates[0],
+    second: candidates[1], creative: candidates[2] };
+}
+
+function makeNode(fen, parent, uci, postMoveEvaluation) {
+  const game = new Chess(parent.fen);
+  const move = game.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
+  return { fen, parent, move, postMoveEvaluation };
+}
+
+for (const [label, fen, role] of [
+  ["white best", START_FEN, "best"], ["white second", START_FEN, "second"], ["white creative", START_FEN, "creative"],
+  ["black best", START_FEN.replace(" w ", " b "), "best"], ["black second", START_FEN.replace(" w ", " b "), "second"],
+  ["black creative", START_FEN.replace(" w ", " b "), "creative"]
+]) {
+  test(`played ${label} preserves that candidate's real child-FEN cp and WDL on its history node`, () => {
+    const snapshot = makeSnapshot(fen);
+    const selected = snapshot[role];
+    const afterFen = positionAfterUci(fen, selected.uci);
+    const evaluation = capturePlayedMoveEvaluation(snapshot, fen, selected.uci, afterFen, CONFIG);
+    assert.ok(evaluation);
+    assert.equal(evaluation.line.cp, role === "best" ? 70 : role === "second" ? 40 : 20);
+    assert.equal(evaluation.line.mate, null);
+    assert.deepEqual(evaluation.line.wdl, [700, 200, 100]);
+    assert.equal(evaluation.sourceTurn, new Chess(fen).turn());
+
+    const node = makeNode(afterFen, { fen }, selected.uci, evaluation);
+    assert.equal(positionEvaluationForNode(node, afterFen, CONFIG), evaluation);
+    // A fresh search belongs to this new FEN; it supplies new recommendations independently.
+    const newRootResult = { fen: afterFen, objectiveDepth: 3, best: { cp: -28, wdl: [300, 400, 300] } };
+    assert.equal(newRootResult.best.cp, -28);
+    assert.equal(positionEvaluationForNode(node, afterFen, CONFIG).line.cp, evaluation.line.cp);
+  });
+}
+
+test("mate child result retains actual mate and WDL without cp conversion", () => {
+  const snapshot = makeSnapshot(START_FEN);
+  snapshot.best.afterMoveEvaluation = evaluatedChild(START_FEN, snapshot.best.uci, null, [980, 20, 0], 3);
+  const afterFen = positionAfterUci(START_FEN, snapshot.best.uci);
+  const evaluation = capturePlayedMoveEvaluation(snapshot, START_FEN, snapshot.best.uci, afterFen, CONFIG);
+  assert.ok(evaluation);
+  assert.equal(evaluation.line.cp, null);
+  assert.equal(evaluation.line.mate, 3);
+  assert.deepEqual(evaluation.line.wdl, [980, 20, 0]);
+});
+
+test("the current-FEN scale uses one exact child evaluation and WDL, then accepts a newer search of that FEN", () => {
+  const snapshot = makeSnapshot(START_FEN);
+  const uci = snapshot.best.uci;
+  const afterFen = positionAfterUci(START_FEN, uci);
+  const evaluation = capturePlayedMoveEvaluation(snapshot, START_FEN, uci, afterFen, CONFIG);
+  const node = makeNode(afterFen, { fen: START_FEN }, uci, evaluation);
+
+  const earlyNewSearch = { source: "stockfish", objectiveDepth: 3, best: { cp: -28, mate: null, wdl: [300, 400, 300] } };
+  const held = evaluationForCurrentPosition(node, afterFen, CONFIG, earlyNewSearch);
+  assert.equal(held.candidate.cp, 70, "child-FEN +0.70 is kept while a shallower root search is running");
+  assert.deepEqual(held.candidate.wdl, [700, 200, 100], "the scale uses WDL from the same saved child line");
+  assert.equal(held.turn, "b", "after e4, score conversion uses the resulting side-to-move exactly once");
+  assert.equal(held.source, "stockfish");
+
+  const newer = { source: "stockfish", objectiveDepth: 9, best: { cp: -12, mate: null, wdl: [350, 450, 200] } };
+  const updated = evaluationForCurrentPosition(node, afterFen, CONFIG, newer);
+  assert.equal(updated.candidate.cp, -12, "a newer/deeper actual search for the current FEN can replace the cached child score");
+  assert.deepEqual(updated.candidate.wdl, [350, 450, 200]);
+  assert.equal(updated.cached, null);
+});
+
+test("an unrecommended move does not inherit another move's child evaluation", () => {
+  const snapshot = makeSnapshot(START_FEN);
+  const afterFen = positionAfterUci(START_FEN, "c2c4");
+  assert.equal(capturePlayedMoveEvaluation(snapshot, START_FEN, "c2c4", afterFen, CONFIG), null);
+});
+
+test("child evaluation is rejected for Cloud Eval, stale FEN, configuration, and branch mismatch", () => {
+  const snapshot = makeSnapshot(START_FEN);
+  const uci = snapshot.best.uci;
+  const afterFen = positionAfterUci(START_FEN, uci);
+  assert.equal(capturePlayedMoveEvaluation({ ...snapshot, source: "lichess-cloud-eval" }, START_FEN, uci, afterFen, CONFIG), null);
+  assert.equal(capturePlayedMoveEvaluation(snapshot, START_FEN.replace(" w ", " b "), uci, afterFen, CONFIG), null);
+  assert.equal(capturePlayedMoveEvaluation(snapshot, START_FEN, uci, positionAfterUci(START_FEN, "d2d4"), CONFIG), null);
+  assert.equal(capturePlayedMoveEvaluation(snapshot, START_FEN, uci, afterFen, { ...CONFIG, depth: 40 }), null);
+
+  const evaluation = capturePlayedMoveEvaluation(snapshot, START_FEN, uci, afterFen, CONFIG);
+  const wrongBranch = makeNode(positionAfterUci(START_FEN, "d2d4"), { fen: START_FEN }, uci, evaluation);
+  assert.equal(positionEvaluationForNode(wrongBranch, wrongBranch.fen, CONFIG), null);
+  const mismatchedNode = { ...makeNode(afterFen, { fen: START_FEN }, uci, evaluation), fen: positionAfterUci(START_FEN, "d2d4") };
+  assert.equal(positionEvaluationForNode(mismatchedNode, mismatchedNode.fen, CONFIG), null);
+});
+
+test("sibling branches keep separate child evaluations and missing branch data stays empty", () => {
+  const root = { fen: START_FEN };
+  const snapshot = makeSnapshot(START_FEN);
+  const bestFen = positionAfterUci(START_FEN, snapshot.best.uci);
+  const bestEval = capturePlayedMoveEvaluation(snapshot, START_FEN, snapshot.best.uci, bestFen, CONFIG);
+  const hinted = makeNode(bestFen, root, snapshot.best.uci, bestEval);
+  const otherFen = positionAfterUci(START_FEN, "c2c4");
+  const unhinted = makeNode(otherFen, root, "c2c4", null);
+  assert.equal(positionEvaluationForNode(hinted, bestFen, CONFIG).line.cp, 70);
+  assert.equal(positionEvaluationForNode(unhinted, otherFen, CONFIG), null);
+});
+
+test("interrupted analysis closes pending child scores as unavailable and keeps candidate roles aligned", () => {
+  const snapshot = makeSnapshot(START_FEN);
+  snapshot.best.afterMoveEvaluation = null;
+  snapshot.best.afterMoveStatus = "pending";
+  snapshot.second.afterMoveEvaluation = evaluatedChild(START_FEN, snapshot.second.uci, 35, [400, 400, 200]);
+  snapshot.second.afterMoveStatus = "ready";
+  snapshot.creative.afterMoveEvaluation = null;
+  snapshot.creative.afterMoveStatus = "pending";
+
+  const closed = finalizeUnavailablePostMoveEvaluations(snapshot);
+  assert.equal(closed.best.afterMoveStatus, "unavailable");
+  assert.equal(closed.creative.afterMoveStatus, "unavailable");
+  assert.equal(closed.second.afterMoveStatus, "ready");
+  assert.equal(closed.second.afterMoveEvaluation.line.cp, 35);
+  assert.equal(closed.best, closed.candidates[0]);
+  assert.equal(closed.second, closed.candidates[1]);
+  assert.equal(closed.creative, closed.candidates[2]);
+});

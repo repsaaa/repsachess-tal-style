@@ -13,8 +13,6 @@ const child = spawn(process.execPath, [enginePath], {
 
 let buffer = "";
 let stage = "uci";
-let multipvCount = 0;
-let sawWdl = false;
 let sawRestrictedPv = false;
 let timer;
 let stderr = "";
@@ -23,10 +21,33 @@ const startedAt = performance.now();
 let searchStartedAt = 0;
 let uciReadyAt = 0;
 let earlyDepth = null;
-const earlyRanksByDepth = new Map();
+const earlyGenerationsByDepth = new Map();
+let blackSearchStartedAt = 0;
+let blackDepth = null;
+const blackGenerationsByDepth = new Map();
+let whiteBestMove = null;
+let childSearchStartedAt = 0;
+let childDepth = null;
+let childSawWdl = false;
 
 function send(...commands) {
   for (const command of commands) child.stdin.write(command + "\n");
+}
+
+function recordMultiPvLine(groupsByDepth, depth, multipv, uci, hasWdl, elapsedMs) {
+  let groups = groupsByDepth.get(depth);
+  if (!groups) groupsByDepth.set(depth, groups = []);
+  if (multipv === 1) groups.push(new Map());
+  const generation = groups.at(-1);
+  if (!generation) return;
+  generation.set(multipv, { uci, hasWdl, elapsedMs: generation.size === 0 ? elapsedMs : null });
+  if (generation.size === 10) generation.elapsedMs = elapsedMs;
+}
+
+function matchingFullGeneration(groupsByDepth, depth, expected, bestmove) {
+  const generations = groupsByDepth.get(depth) || [];
+  return [...generations].reverse().find((generation) => generation.size === expected &&
+    generation.get(1)?.uci === bestmove && [...generation.values()].every((line) => line.hasWdl)) || null;
 }
 
 function finish(error) {
@@ -41,7 +62,7 @@ function finish(error) {
   }
 }
 
-timer = setTimeout(() => finish(new Error("Stockfish 19 Full process smoke test timed out.")), 120000);
+timer = setTimeout(() => finish(new Error("Stockfish 19 Full process smoke test timed out.")), 240000);
 
 child.stdout.setEncoding("utf8");
 child.stdout.on("data", (chunk) => {
@@ -68,7 +89,19 @@ function processLine(line) {
     stage = "multipv";
     uciReadyAt = performance.now();
     searchStartedAt = uciReadyAt;
-    send("position startpos", "go depth 10");
+    send("position startpos", "go depth 15");
+    return;
+  }
+  if (line === "readyok" && stage === "ready-black") {
+    stage = "black";
+    blackSearchStartedAt = performance.now();
+    send("position fen rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1", "go depth 15");
+    return;
+  }
+  if (line === "readyok" && stage === "ready-child") {
+    stage = "child";
+    childSearchStartedAt = performance.now();
+    send("position startpos moves " + whiteBestMove, "go depth 15");
     return;
   }
   if (line === "readyok" && stage === "ready-restricted") {
@@ -81,29 +114,50 @@ function processLine(line) {
     send("position fen r1bq1rk1/ppp2ppp/2np1n2/2b1p3/2B1P3/2NP1N2/PPP2PPP/R1BQ1RK1 w - - 0 7", "go depth 8 searchmoves a1b1");
     return;
   }
-  if (line.startsWith("info depth") && stage === "multipv") {
+  if (line.startsWith("info depth") && (stage === "multipv" || stage === "black")) {
     const depth = Number(line.match(/\bdepth\s+(\d+)/)?.[1] || 0);
     const multipv = Number(line.match(/\bmultipv\s+(\d+)/)?.[1] || 1);
-    multipvCount = Math.max(multipvCount, multipv);
-    if (/\bwdl\s+\d+\s+\d+\s+\d+/.test(line)) sawWdl = true;
-    let ranks = earlyRanksByDepth.get(depth);
-    if (!ranks) earlyRanksByDepth.set(depth, ranks = new Set());
-    ranks.add(multipv);
-    if (depth === 10 && ranks.size === 10) {
-      earlyDepth = { depth, elapsedMs: Math.round(performance.now() - searchStartedAt) };
-    }
+    const black = stage === "black";
+    const groups = black ? blackGenerationsByDepth : earlyGenerationsByDepth;
+    const searchStart = black ? blackSearchStartedAt : searchStartedAt;
+    const uci = line.match(/\bpv\s+([a-h][1-8][a-h][1-8][qrbn]?)/)?.[1] || "";
+    const hasWdl = /\bwdl\s+\d+\s+\d+\s+\d+/.test(line);
+    recordMultiPvLine(groups, depth, multipv, uci, hasWdl, Math.round(performance.now() - searchStart));
     return;
   }
   if (line.startsWith("info depth") && stage === "root" && /\bpv\s+a1b1(?:\s|$)/.test(line)) {
     sawRestrictedPv = true;
     return;
   }
+  if (line.startsWith("info depth") && stage === "child") {
+    const depth = Number(line.match(/\bdepth\s+(\d+)/)?.[1] || 0);
+    if (depth === 15 && /\bwdl\s+\d+\s+\d+\s+\d+/.test(line) && /\bpv\s+[a-h][1-8][a-h][1-8][qrbn]?/.test(line)) {
+      childDepth = { depth, elapsedMs: Math.round(performance.now() - childSearchStartedAt) };
+      childSawWdl = true;
+    }
+    return;
+  }
   if (!line.startsWith("bestmove ")) return;
   const bestmove = line.match(/^bestmove\s+(\S+)/)?.[1] || "";
   if (stage === "multipv") {
-    if (multipvCount < 10 || !sawWdl || earlyRanksByDepth.get(10)?.size !== 10 || !earlyDepth) {
-      return finish(new Error("Full engine did not complete all ten same-depth MultiPV lines at depth ten with WDL."));
+    const generation = matchingFullGeneration(earlyGenerationsByDepth, 15, 10, bestmove);
+    if (!generation) {
+      return finish(new Error("Full engine did not complete all ten same-depth MultiPV lines at depth fifteen with WDL."));
     }
+    earlyDepth = { depth: 15, elapsedMs: generation.elapsedMs };
+    whiteBestMove = bestmove;
+    stage = "ready-child";
+    send("setoption name MultiPV value 1", "isready");
+  } else if (stage === "child") {
+    if (!childDepth || !childSawWdl || bestmove === "(none)") return finish(new Error("Full engine did not return a real depth-fifteen child-position evaluation with WDL."));
+    stage = "ready-black";
+    send("setoption name MultiPV value 10", "isready");
+  } else if (stage === "black") {
+    const generation = matchingFullGeneration(blackGenerationsByDepth, 15, 10, bestmove);
+    if (!generation) {
+      return finish(new Error("Full engine did not complete ten coherent black-to-move lines at depth fifteen with WDL."));
+    }
+    blackDepth = { depth: 15, elapsedMs: generation.elapsedMs };
     stage = "ready-restricted";
     send("setoption name MultiPV value 1", "isready");
   } else if (stage === "restricted") {
@@ -112,10 +166,12 @@ function processLine(line) {
     send("isready");
   } else if (stage === "root") {
     if (bestmove !== "a1b1" || !sawRestrictedPv) return finish(new Error("Full engine failed legal root-move verification for a1b1."));
-    console.log("Stockfish 19 Full process smoke passed (Threads=1, Hash=128 MB, MultiPV=10, complete depth-ten snapshot, WDL, restricted root moves).");
-    console.log("UCI ready in " + Math.round(uciReadyAt - startedAt) + " ms; complete same-depth PV 1–10 at depth " + earlyDepth.depth +
+    console.log("Stockfish 19 Full process smoke passed (Threads=1, Hash=128 MB, MultiPV=10, white/black depth-15 WDL snapshots, restricted root moves).");
+    console.log("UCI ready in " + Math.round(uciReadyAt - startedAt) + " ms; white PV 1–10 at depth " + earlyDepth.depth +
       " in " + earlyDepth.elapsedMs + " ms after search start, " +
       Math.round(uciReadyAt - startedAt + earlyDepth.elapsedMs) + " ms from process launch (process/WebAssembly smoke, not browser or app UI timing).");
+    console.log("Black-to-move PV 1–10 at depth " + blackDepth.depth + " in " + blackDepth.elapsedMs + " ms.");
+    console.log("Post-e4 child-position Full evaluation at depth " + childDepth.depth + " in " + childDepth.elapsedMs + " ms (single PV with WDL).");
     finish();
     child.stdin.end("quit\n");
   }
