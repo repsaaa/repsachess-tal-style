@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { analysisWaitState, creativeRecommendationEmptyText, missingBestEvaluationText } from "../src/analysisStatus.js";
+import { analysisWaitState, creativeRecommendationEmptyText, missingBestEvaluationText, shouldApplyEngineReadyProgress } from "../src/analysisStatus.js";
 
 test("terminal errors and final incomplete results are reported as stopped, never as running", () => {
   for (const engineStatus of [
@@ -72,4 +72,20 @@ test("completed no-candidate result reports no safe creative move, not active se
   assert.equal(waitState, null);
   assert.equal(creativeRecommendationEmptyText(waitState, result), "Подходящего хода нет.");
   assert.equal(missingBestEvaluationText(waitState), "Оценка после хода недоступна");
+});
+
+test("late Stockfish ready progress only updates the untouched startup state", () => {
+  const ready = { ready: true, percent: 1 };
+  assert.equal(shouldApplyEngineReadyProgress({ progress: ready, engineStatus: "Загрузка Stockfish" }), true);
+  for (const input of [
+    { engineStatus: "Мат · победа белых", analysisId: 1 },
+    { engineStatus: "Пат · ничья", analysisId: 1 },
+    { engineStatus: "Ошибка движка · Worker упал", analysisId: 1 },
+    { engineStatus: "Остановлено", analysisId: 1 },
+    { engineStatus: "Загрузка Stockfish", analysisId: 1 },
+    { engineStatus: "Загрузка Stockfish", finalResult: { complete: true } },
+    { engineStatus: "Загрузка Stockfish", progress: { ready: false } }
+  ]) {
+    assert.equal(shouldApplyEngineReadyProgress({ progress: ready, ...input }), false, JSON.stringify(input));
+  }
 });

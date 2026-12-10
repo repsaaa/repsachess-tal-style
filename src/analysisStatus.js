@@ -32,3 +32,7 @@ export function missingBestEvaluationText(waitState) {
   if (waitState?.kind === "loading" || waitState?.kind === "progress") return "Оценка после хода: анализируется";
   return waitState?.text || "Оценка после хода недоступна";
 }
+
+export function shouldApplyEngineReadyProgress({ progress, engineStatus = "", analysisId = 0, finalResult = null } = {}) {
+  return progress?.ready === true && !finalResult && Number(analysisId) === 0 && /^загрузка stockfish$/i.test(String(engineStatus).trim());
+}

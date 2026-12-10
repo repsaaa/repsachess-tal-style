@@ -18,7 +18,7 @@ import { UciEngine } from "./uciEngine.js";
 import { AnalysisController, retainStrongerSnapshot } from "./analysisController.js";
 import { ProgressiveAnalysisRunner, ANALYSIS_DEPTH_BOUNDARIES } from "./depthAnalysisRunner.js";
 import { visibleSecondCandidate as getVisibleSecondCandidate } from "./recommendationVisibility.js";
-import { analysisWaitState, creativeRecommendationEmptyText, missingBestEvaluationText } from "./analysisStatus.js";
+import { analysisWaitState, creativeRecommendationEmptyText, missingBestEvaluationText, shouldApplyEngineReadyProgress } from "./analysisStatus.js";
 import { cloudResultAsMultiPvSnapshot, LichessCloudEvalClient } from "./lichessCloudEval.js";
 import { activatePwaUpdate, androidVersionFromUserAgent, inspectAndroidApkUpdate, inspectPwaUpdate } from "./pwaUpdates.js";
 import { eraseEditorPiece, moveEditorPiece, placeEditorPiece, rememberEditorChange, restoreEditorHistory, setEditorTurn } from "./editor.js";
@@ -47,8 +47,10 @@ function markStartupOnce(name) {
 }
 markStartupOnce("app-boot");
 engine.onProgress = (progress) => {
-  if (progress?.ready !== true || state.finalResult) return;
+  if (progress?.ready !== true) return;
   markStartupOnce("engine-ready");
+  if (!shouldApplyEngineReadyProgress({ progress, engineStatus: state.engineStatus,
+    analysisId: state.analysisId, finalResult: state.finalResult })) return;
   state.engineStatus = "Stockfish 19 Full загружен · запуск первого поиска";
   renderEngineViews();
 };
@@ -544,7 +546,7 @@ function creativeRecommendationMarkup(result = displayResult(), waitState = curr
   const candidate = result?.creative;
   if (!candidate?.uci) {
     const message = creativeRecommendationEmptyText(waitState, result);
-    return '<div class="creative-empty"><span class="legend-dot violet-dot"></span><span>' + message + "</span></div>";
+    return '<div class="creative-empty"><span class="legend-dot violet-dot"></span><span>' + escapeHtml(message) + "</span></div>";
   }
   const move = moveSan(analysisFen(), candidate.uci);
   const continuation = principalVariationText(candidate);

@@ -34,7 +34,10 @@ const installFakeWorker = () => {
     postMessage(message) {
       if (typeof message !== "string") return;
       this.commands.push(message);
-      if (message === "isready") queueMicrotask(() => this.emit("readyok"));
+      if (message === "isready") {
+        this.releaseReady = () => this.emit("readyok");
+        if (!new URL(location.href).searchParams.has("delayStockfishReady")) queueMicrotask(this.releaseReady);
+      }
       if (message.startsWith("setoption name MultiPV value ")) this.multipv = Number(message.slice(message.lastIndexOf(" ") + 1));
       if (message.startsWith("position fen ")) this.fen = message.slice("position fen ".length);
       if (message.startsWith("go depth ")) {
@@ -98,15 +101,15 @@ const installFakeWorker = () => {
   window.Worker = FakeWorker;
 };
 
-async function openPage(viewport = { width: 1366, height: 900 }, touch = false) {
+async function openPage(viewport = { width: 1366, height: 900 }, touch = false, { delayReady = false } = {}) {
   const context = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch, serviceWorkers: "block" });
   const page = await context.newPage();
   page.on("pageerror", (error) => console.error("Browser page error:", error.stack || error.message));
   page.on("console", (message) => { if (message.type() === "error") console.error("Browser console error:", message.text()); });
   await page.addInitScript(installFakeWorker);
-  await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
+  await page.goto(baseUrl + (delayReady ? "?delayStockfishReady=1" : ""), { waitUntil: "domcontentloaded" });
   await page.waitForFunction(() => window.__fakeStockfish?.workers.length > 0 && document.querySelector("#eval-state"));
-  await page.waitForFunction(() => window.__fakeStockfish.workers.at(-1).go.length > 0).catch(async (error) => {
+  if (!delayReady) await page.waitForFunction(() => window.__fakeStockfish.workers.at(-1).go.length > 0).catch(async (error) => {
     console.error("Initial analysis did not start:", await page.evaluate(() => ({
       href: location.href,
       status: document.querySelector("#eval-state")?.textContent,
@@ -169,6 +172,8 @@ try {
     const start = await workerInfo(page);
     assert.equal(start.go[0].depth, 2, "first root search starts at the first coherent boundary");
     assert.equal(start.go[0].multipv, 10, "the full root candidate pool uses MultiPV 10");
+    assert.equal(await page.evaluate(() => performance.getEntriesByName("repsachess:engine-ready").length), 1,
+      "late UI status suppression still records the actual engine-ready performance mark");
     assert.equal(await page.locator(".move-arrow").count(), 0, "no synthetic arrow appears while Stockfish is still searching");
 
     await completeStage(page, 2, { cp: 23, wdl: [800, 100, 100], childCps: [-40, -89, -120, -110, -91, -92, -93, -94, -95, -96] });
@@ -291,11 +296,30 @@ try {
   // An actual Worker error uses the same stopped state in every recommendation slot.
   {
     const { context, page } = await openPage();
-    await page.evaluate(() => window.__fakeStockfish.workers.at(-1).fail("Injected worker failure"));
+    await page.evaluate(() => window.__fakeStockfish.workers.at(-1).fail("<img src=x onerror=alert(1)>"));
     await page.waitForFunction(() => document.querySelector("#engine-wait-slot")?.textContent.includes("Ошибка движка"));
     assert.match(await page.locator("#best-eval").innerText(), /Ошибка движка/);
-    assert.match(await page.locator("#creative-slot").innerText(), /Ошибка движка/);
+    assert.match(await page.locator("#creative-slot").innerText(), /<img src=x onerror=alert\(1\)>/);
+    assert.equal(await page.locator("#creative-slot img").count(), 0, "engine error text is escaped instead of parsed as markup");
+    assert.equal(await page.locator("#engine-wait-slot img, #best-eval img").count(), 0,
+      "the same engine error cannot become markup in other status slots");
     assert.doesNotMatch(await page.locator("#best-eval").innerText(), /анализируется/i);
+    assert.doesNotMatch(await page.locator("#creative-slot").innerText(), /Ищем подходящий ход/i);
+    await context.close();
+  }
+
+  // A delayed ready notification cannot overwrite a completed game's terminal status.
+  {
+    const { context, page } = await openPage({ width: 1366, height: 900 }, false, { delayReady: true });
+    await page.locator('[data-action="import-fen"]').click();
+    await page.locator("#analysis-fen-input").fill("7k/5Q2/6K1/8/8/8/8/8 w - - 0 1");
+    await page.locator('[data-action="apply-fen"]').click();
+    await page.locator('[data-square="f7"]').click();
+    await page.locator('[data-square="g7"]').click();
+    await page.waitForFunction(() => document.querySelector("#engine-wait-slot")?.textContent.includes("Мат · победа белых"));
+    await page.evaluate(() => window.__fakeStockfish.workers.at(-1).releaseReady());
+    assert.match(await page.locator("#engine-wait-slot").innerText(), /Мат · победа белых/);
+    assert.doesNotMatch(await page.locator("#engine-wait-slot").innerText(), /загружен|считаем позицию/i);
     assert.doesNotMatch(await page.locator("#creative-slot").innerText(), /Ищем подходящий ход/i);
     await context.close();
   }
