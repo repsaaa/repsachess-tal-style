@@ -18,7 +18,7 @@ import { UciEngine } from "./uciEngine.js";
 import { AnalysisController, retainStrongerSnapshot } from "./analysisController.js";
 import { ProgressiveAnalysisRunner, ANALYSIS_DEPTH_BOUNDARIES } from "./depthAnalysisRunner.js";
 import { visibleSecondCandidate as getVisibleSecondCandidate } from "./recommendationVisibility.js";
-import { analysisWaitState } from "./analysisStatus.js";
+import { analysisWaitState, creativeRecommendationEmptyText, missingBestEvaluationText } from "./analysisStatus.js";
 import { cloudResultAsMultiPvSnapshot, LichessCloudEvalClient } from "./lichessCloudEval.js";
 import { activatePwaUpdate, androidVersionFromUserAgent, inspectAndroidApkUpdate, inspectPwaUpdate } from "./pwaUpdates.js";
 import { eraseEditorPiece, moveEditorPiece, placeEditorPiece, rememberEditorChange, restoreEditorHistory, setEditorTurn } from "./editor.js";
@@ -507,7 +507,12 @@ function renderMoveHistory() {
   return movePairs.join("");
 }
 
-function postMoveEvaluationText(candidate) {
+function currentAnalysisWaitState(result = displayResult()) {
+  return analysisWaitState({ result, engineStatus: state.engineStatus, analysisPaused: state.analysisPaused,
+    backgroundPaused: state.backgroundPaused, targetDepth: ANALYSIS_TARGET_DEPTH });
+}
+
+function postMoveEvaluationText(candidate, waitState = currentAnalysisWaitState()) {
   const afterMove = candidate?.afterMoveEvaluation;
   if (afterMove?.terminalOutcome) {
     const outcome = afterMove.terminalOutcome;
@@ -516,29 +521,29 @@ function postMoveEvaluationText(candidate) {
     return "Ничья после хода";
   }
   if (!afterMove?.line || !afterMove.resultingFen) {
-    return candidate?.afterMoveStatus === "unavailable" ? "Оценка после хода недоступна" : "Оценка после хода: анализируется";
+    if (candidate?.afterMoveStatus === "unavailable") return "Оценка после хода недоступна";
+    return waitState?.kind === "loading" || waitState?.kind === "progress"
+      ? "Оценка после хода: анализируется" : "Оценка после хода недоступна";
   }
   return formatPositionEvaluation(afterMove.line, afterMove.resultingFen) +
     " · после хода · белая перспектива · Stockfish · глубина " + afterMove.depth;
 }
 
-function secondRecommendationMarkup() {
-  const result = displayResult();
+function secondRecommendationMarkup(result = displayResult(), waitState = currentAnalysisWaitState(result)) {
   const second = visibleSecondCandidate(result);
   if (!second?.uci) return "";
   const continuation = principalVariationText(second);
   return '<div class="recommendation-item second-item" data-uci="' + escapeHtml(second.uci) + '"><span class="recommendation-label"><span class="legend-dot gray-dot"></span>Второй ход</span>' +
     '<strong class="recommendation-move">' + escapeHtml(moveSan(analysisFen(), second.uci)) + "</strong>" +
-    '<span class="recommendation-eval">' + escapeHtml(postMoveEvaluationText(second)) + "</span>" +
+    '<span class="recommendation-eval">' + escapeHtml(postMoveEvaluationText(second, waitState)) + "</span>" +
     (continuation ? '<span class="recommendation-line" aria-label="Линия второго хода">' + escapeHtml(continuation) + "</span>" : "") +
     "</div>";
 }
 
-function creativeRecommendationMarkup() {
-  const result = displayResult();
+function creativeRecommendationMarkup(result = displayResult(), waitState = currentAnalysisWaitState(result)) {
   const candidate = result?.creative;
   if (!candidate?.uci) {
-    const message = state.finalResult ? "Подходящего хода нет." : "Ищем подходящий ход.";
+    const message = creativeRecommendationEmptyText(waitState, result);
     return '<div class="creative-empty"><span class="legend-dot violet-dot"></span><span>' + message + "</span></div>";
   }
   const move = moveSan(analysisFen(), candidate.uci);
@@ -546,7 +551,7 @@ function creativeRecommendationMarkup() {
   return '<div class="recommendation-item creative-item" data-uci="' + escapeHtml(candidate.uci) + '"><span class="recommendation-label"><span class="legend-dot violet-dot"></span>' +
     "Творческий ход</span>" +
     '<strong class="recommendation-move">' + escapeHtml(move) + "</strong>" +
-    '<span class="recommendation-eval">' + escapeHtml(postMoveEvaluationText(candidate)) + "</span>" +
+    '<span class="recommendation-eval">' + escapeHtml(postMoveEvaluationText(candidate, waitState)) + "</span>" +
     (continuation ? '<span class="recommendation-line" aria-label="Линия творческого хода">' + escapeHtml(continuation) + "</span>" : "") +
     "</div>";
 }
@@ -617,10 +622,7 @@ function updateCloudEvalSlot() {
   if (slot.innerHTML !== markup) slot.innerHTML = markup;
 }
 
-function engineWaitingMarkup() {
-  const result = displayResult();
-  const view = analysisWaitState({ result, engineStatus: state.engineStatus, analysisPaused: state.analysisPaused,
-    backgroundPaused: state.backgroundPaused, targetDepth: ANALYSIS_TARGET_DEPTH });
+function engineWaitingMarkup(result = displayResult(), view = currentAnalysisWaitState(result)) {
   if (!view) return "";
   if (view.kind === "loading" || view.kind === "progress") {
     return '<div class="engine-waiting ' + (view.kind === "progress" ? "preliminary-result" : "") + '" role="status" aria-live="polite">' +
@@ -633,6 +635,7 @@ function engineWaitingMarkup() {
 
 function renderEngineViews() {
   const result = displayResult();
+  const waitState = currentAnalysisWaitState(result);
   applyDisplayedSnapshot(result);
 
   let game;
@@ -690,17 +693,17 @@ function renderEngineViews() {
   if (bestMove) bestMove.textContent = result?.best?.uci ? moveSan(analysisFen(), result.best.uci) : "—";
   rootElement.querySelector(".analysis-column .best-item")?.setAttribute("data-uci", result?.best?.uci || "");
   const bestEval = rootElement.querySelector("#best-eval");
-  if (bestEval) bestEval.textContent = state.best ? postMoveEvaluationText(state.best)
-    : state.analysisPaused ? "Полного согласованного результата нет" : "Оценка после хода: анализируется";
+  if (bestEval) bestEval.textContent = state.best ? postMoveEvaluationText(state.best, waitState)
+    : missingBestEvaluationText(waitState);
   const bestLine = rootElement.querySelector("#best-line");
   if (bestLine) bestLine.textContent = principalVariationText(result?.best);
   const secondSlot = rootElement.querySelector("#second-slot");
-  if (secondSlot) secondSlot.innerHTML = secondRecommendationMarkup();
+  if (secondSlot) secondSlot.innerHTML = secondRecommendationMarkup(result, waitState);
   const engineWaitSlot = rootElement.querySelector("#engine-wait-slot");
-  if (engineWaitSlot) engineWaitSlot.innerHTML = engineWaitingMarkup();
+  if (engineWaitSlot) engineWaitSlot.innerHTML = engineWaitingMarkup(result, waitState);
   updateCloudEvalSlot();
   const creativeSlot = rootElement.querySelector("#creative-slot");
-  if (creativeSlot) creativeSlot.innerHTML = creativeRecommendationMarkup();
+  if (creativeSlot) creativeSlot.innerHTML = creativeRecommendationMarkup(result, waitState);
   const rankingSlot = rootElement.querySelector("#ranking-basis-slot");
   if (rankingSlot) rankingSlot.innerHTML = rankingBasisMarkup(result);
   const analysisButton = rootElement.querySelector("[data-action='toggle-analysis']");
@@ -866,6 +869,7 @@ function render() {
   state.renderDeferred = false;
   if (state.modal === "editor" && syncEditorDom()) return;
   const result = displayResult();
+  const waitState = currentAnalysisWaitState(result);
   applyDisplayedSnapshot(result);
   const game = currentGame();
   const sourceTurn = currentGame().turn();
@@ -912,11 +916,11 @@ function render() {
     '<aside class="analysis-column"><section class="recommendation-card"><div class="panel-heading"><div><p class="eyebrow">РЕКОМЕНДАЦИИ</p><h2>Подсказки</h2></div><button class="icon-button compact" data-action="open-settings" title="Настройки">⚙</button></div>',
     '<div class="recommendation-item best-item" data-uci="' + escapeHtml(state.best?.uci || "") + '"><span class="recommendation-label"><span class="legend-dot blue-dot"></span>Лучший ход</span>',
     '<strong class="recommendation-move" id="best-move">' + escapeHtml(state.best ? moveSan(currentFen(), state.best.uci) : "—") + '</strong>',
-    '<span class="recommendation-eval" id="best-eval">' + escapeHtml(state.best ? postMoveEvaluationText(state.best)
-      : state.analysisPaused ? "Полного согласованного результата нет" : "Оценка после хода: анализируется") + "</span>" + bestContinuationMarkup(result) + "</div>",
-    '<div id="engine-wait-slot">' + engineWaitingMarkup() + "</div>",
+    '<span class="recommendation-eval" id="best-eval">' + escapeHtml(state.best ? postMoveEvaluationText(state.best, waitState)
+      : missingBestEvaluationText(waitState)) + "</span>" + bestContinuationMarkup(result) + "</div>",
+    '<div id="engine-wait-slot">' + engineWaitingMarkup(result, waitState) + "</div>",
     '<div id="second-slot">' + secondRecommendationMarkup() + "</div>",
-    '<div id="creative-slot">' + creativeRecommendationMarkup() + "</div>",
+    '<div id="creative-slot">' + creativeRecommendationMarkup(result, waitState) + "</div>",
     '<div id="ranking-basis-slot">' + rankingBasisMarkup(result) + "</div>",
     '<div id="cloud-eval-slot">' + cloudEvalMarkup() + "</div>",
     '<div class="recommendation-footer"><span>Сторона хода</span><strong>' + sourceTurnLabel + "</strong></div></section>",

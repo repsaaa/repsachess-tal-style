@@ -91,6 +91,7 @@ const installFakeWorker = () => {
       if (!bestmove) throw new Error("bestmove matches PV1 for the active snapshot");
       this.emit("bestmove " + bestmove);
     }
+    fail(message = "Injected worker failure") { this.onerror?.({ message }); }
     terminate() { this.terminated = true; }
   }
   window.__fakeStockfish = { workers };
@@ -274,7 +275,7 @@ try {
     await page.waitForFunction(() => window.__fakeStockfish.workers.at(-1).go.length > 1,
       null, { timeout: 5000 });
     await page.locator('[data-action="toggle-analysis"]').click();
-    assert.match(await page.locator("#best-eval").innerText(), /Полного согласованного результата нет/,
+    assert.match(await page.locator("#best-eval").innerText(), /Остановлено до первого полного согласованного результата/,
       "manual stop before the first fully ranked child set does not expose raw root recommendations");
     assert.equal(await page.locator("#best-move").innerText(), "—",
       "an unfinished root MultiPV is not published as a ranked best move");
@@ -282,6 +283,20 @@ try {
       "a stopped child job cannot remain falsely pending");
     assert.doesNotMatch(await page.locator("#engine-wait-slot").innerText(), /Считаем позицию|продолжается/i,
       "manual stop before a complete snapshot has a stopped status, not a running spinner");
+    assert.doesNotMatch(await page.locator("#creative-slot").innerText(), /Ищем подходящий ход/i,
+      "manual stop before the first full snapshot does not claim that creative search continues");
+    await context.close();
+  }
+
+  // An actual Worker error uses the same stopped state in every recommendation slot.
+  {
+    const { context, page } = await openPage();
+    await page.evaluate(() => window.__fakeStockfish.workers.at(-1).fail("Injected worker failure"));
+    await page.waitForFunction(() => document.querySelector("#engine-wait-slot")?.textContent.includes("Ошибка движка"));
+    assert.match(await page.locator("#best-eval").innerText(), /Ошибка движка/);
+    assert.match(await page.locator("#creative-slot").innerText(), /Ошибка движка/);
+    assert.doesNotMatch(await page.locator("#best-eval").innerText(), /анализируется/i);
+    assert.doesNotMatch(await page.locator("#creative-slot").innerText(), /Ищем подходящий ход/i);
     await context.close();
   }
 
@@ -299,6 +314,8 @@ try {
       "a manually played mating move displays the actual terminal white win without a child-score cache");
     assert.equal(await page.locator("#eval-state").innerText(), "Текущая позиция · мат",
       "terminal score provenance describes the current position, not a played-hint forecast");
+    assert.doesNotMatch(await page.locator("#best-eval").innerText(), /анализируется/i);
+    assert.doesNotMatch(await page.locator("#creative-slot").innerText(), /Ищем подходящий ход/i);
     assert.match(await page.locator("#engine-wait-slot").innerText(), /Мат · победа белых/);
     const terminalSearchCount = (await workerInfo(page)).go.length;
     assert.ok(terminalSearchCount >= initialSearchCount);

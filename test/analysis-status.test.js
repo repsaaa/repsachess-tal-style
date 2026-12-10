@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { analysisWaitState } from "../src/analysisStatus.js";
+import { analysisWaitState, creativeRecommendationEmptyText, missingBestEvaluationText } from "../src/analysisStatus.js";
 
 test("terminal errors and final incomplete results are reported as stopped, never as running", () => {
   for (const engineStatus of [
@@ -36,4 +36,40 @@ test("only active preliminary snapshots and loading states show progress", () =>
   assert.equal(analysisWaitState({ result: { complete: false } }).kind, "progress");
   assert.equal(analysisWaitState({ engineStatus: "Загрузка Stockfish" }).kind, "loading");
   assert.equal(analysisWaitState({ result: { complete: true } }), null);
+});
+
+test("recommendation placeholders follow the shared active analysis state", () => {
+  for (const waitState of [
+    analysisWaitState({ engineStatus: "Загрузка Stockfish" }),
+    analysisWaitState({ result: { complete: false } })
+  ]) {
+    assert.equal(creativeRecommendationEmptyText(waitState), "Ищем подходящий ход.");
+    assert.equal(missingBestEvaluationText(waitState), "Оценка после хода: анализируется");
+  }
+});
+
+test("terminal, error, timeout, incomplete and manual-stop states never claim a candidate is being searched", () => {
+  const stoppedCases = [
+    { engineStatus: "Мат · победа белых" },
+    { engineStatus: "Ошибка движка · Worker упал" },
+    { engineStatus: "Общий предел времени анализа достигнут до первого полного согласованного набора" },
+    { engineStatus: "Поиск остановлен до первого полного согласованного результата" },
+    { result: { complete: false, partial: true, reason: "incomplete-ranking" } },
+    { analysisPaused: true, engineStatus: "Остановлено" }
+  ];
+  for (const input of stoppedCases) {
+    const waitState = analysisWaitState(input);
+    assert.notEqual(waitState.kind, "loading");
+    assert.notEqual(waitState.kind, "progress");
+    assert.doesNotMatch(creativeRecommendationEmptyText(waitState, input.result), /Ищем подходящий ход/i);
+    assert.doesNotMatch(missingBestEvaluationText(waitState), /анализируется/i);
+  }
+});
+
+test("completed no-candidate result reports no safe creative move, not active search", () => {
+  const result = { complete: true, partial: false };
+  const waitState = analysisWaitState({ result, engineStatus: "Анализ завершён" });
+  assert.equal(waitState, null);
+  assert.equal(creativeRecommendationEmptyText(waitState, result), "Подходящего хода нет.");
+  assert.equal(missingBestEvaluationText(waitState), "Оценка после хода недоступна");
 });

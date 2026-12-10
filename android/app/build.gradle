@@ -31,7 +31,7 @@ android {
         applicationId "com.repsachess.app"
         minSdk 24
         targetSdk 36
-        versionCode 41
+        versionCode 42
         versionName appPackage.version.toString()
     }
 

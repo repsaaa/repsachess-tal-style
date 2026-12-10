@@ -21,3 +21,14 @@ export function analysisWaitState({ result = null, engineStatus = "", analysisPa
   if (/загрузка/i.test(status)) return { kind: "loading", text: "Загружается Stockfish 19 Full" };
   return { kind: "loading", text: "Считаем позицию…" };
 }
+
+export function creativeRecommendationEmptyText(waitState, result = null) {
+  if (waitState?.kind === "loading" || waitState?.kind === "progress") return "Ищем подходящий ход.";
+  if (!waitState && result?.complete && !result.partial) return "Подходящего хода нет.";
+  return waitState?.text || "Подходящий ход недоступен.";
+}
+
+export function missingBestEvaluationText(waitState) {
+  if (waitState?.kind === "loading" || waitState?.kind === "progress") return "Оценка после хода: анализируется";
+  return waitState?.text || "Оценка после хода недоступна";
+}
