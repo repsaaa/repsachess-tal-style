@@ -89,19 +89,19 @@ function processLine(line) {
     stage = "multipv";
     uciReadyAt = performance.now();
     searchStartedAt = uciReadyAt;
-    send("position startpos", "go depth 12");
+    send("position startpos", "go depth 10");
     return;
   }
   if (line === "readyok" && stage === "ready-black") {
     stage = "black";
     blackSearchStartedAt = performance.now();
-    send("position fen rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1", "go depth 12");
+    send("position fen rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1", "go depth 10");
     return;
   }
   if (line === "readyok" && stage === "ready-child") {
     stage = "child";
     childSearchStartedAt = performance.now();
-    send("position startpos moves " + whiteBestMove, "go depth 12");
+    send("position startpos moves " + whiteBestMove, "go depth 10");
     return;
   }
   if (line === "readyok" && stage === "ready-restricted") {
@@ -131,7 +131,7 @@ function processLine(line) {
   }
   if (line.startsWith("info depth") && stage === "child") {
     const depth = Number(line.match(/\bdepth\s+(\d+)/)?.[1] || 0);
-    if (depth === 12 && /\bwdl\s+\d+\s+\d+\s+\d+/.test(line) && /\bpv\s+[a-h][1-8][a-h][1-8][qrbn]?/.test(line)) {
+    if (depth === 10 && /\bwdl\s+\d+\s+\d+\s+\d+/.test(line) && /\bpv\s+[a-h][1-8][a-h][1-8][qrbn]?/.test(line)) {
       childDepth = { depth, elapsedMs: Math.round(performance.now() - childSearchStartedAt) };
       childSawWdl = true;
     }
@@ -140,24 +140,24 @@ function processLine(line) {
   if (!line.startsWith("bestmove ")) return;
   const bestmove = line.match(/^bestmove\s+(\S+)/)?.[1] || "";
   if (stage === "multipv") {
-    const generation = matchingFullGeneration(earlyGenerationsByDepth, 12, 10, bestmove);
+    const generation = matchingFullGeneration(earlyGenerationsByDepth, 10, 10, bestmove);
     if (!generation) {
-      return finish(new Error("Full engine did not complete all ten same-depth MultiPV lines at depth twelve with WDL."));
+      return finish(new Error("Full engine did not complete all ten same-depth MultiPV lines at depth ten with WDL."));
     }
-    earlyDepth = { depth: 12, elapsedMs: generation.elapsedMs };
+    earlyDepth = { depth: 10, elapsedMs: generation.elapsedMs };
     whiteBestMove = bestmove;
     stage = "ready-child";
     send("setoption name MultiPV value 1", "isready");
   } else if (stage === "child") {
-    if (!childDepth || !childSawWdl || bestmove === "(none)") return finish(new Error("Full engine did not return a real depth-twelve child-position evaluation with WDL."));
+    if (!childDepth || !childSawWdl || bestmove === "(none)") return finish(new Error("Full engine did not return a real depth-ten child-position evaluation with WDL."));
     stage = "ready-black";
     send("setoption name MultiPV value 10", "isready");
   } else if (stage === "black") {
-    const generation = matchingFullGeneration(blackGenerationsByDepth, 12, 10, bestmove);
+    const generation = matchingFullGeneration(blackGenerationsByDepth, 10, 10, bestmove);
     if (!generation) {
-      return finish(new Error("Full engine did not complete ten coherent black-to-move lines at depth twelve with WDL."));
+      return finish(new Error("Full engine did not complete ten coherent black-to-move lines at depth ten with WDL."));
     }
-    blackDepth = { depth: 12, elapsedMs: generation.elapsedMs };
+    blackDepth = { depth: 10, elapsedMs: generation.elapsedMs };
     stage = "ready-restricted";
     send("setoption name MultiPV value 1", "isready");
   } else if (stage === "restricted") {
@@ -166,7 +166,7 @@ function processLine(line) {
     send("isready");
   } else if (stage === "root") {
     if (bestmove !== "a1b1" || !sawRestrictedPv) return finish(new Error("Full engine failed legal root-move verification for a1b1."));
-    console.log("Stockfish 19 Full process smoke passed (Threads=1, Hash=128 MB, MultiPV=10, white/black depth-12 WDL snapshots, restricted root moves).");
+    console.log("Stockfish 19 Full process smoke passed (Threads=1, Hash=128 MB, MultiPV=10, white/black depth-10 WDL snapshots, restricted root moves).");
     console.log("UCI ready in " + Math.round(uciReadyAt - startedAt) + " ms; white PV 1–10 at depth " + earlyDepth.depth +
       " in " + earlyDepth.elapsedMs + " ms after search start, " +
       Math.round(uciReadyAt - startedAt + earlyDepth.elapsedMs) + " ms from process launch (process/WebAssembly smoke, not browser or app UI timing).");

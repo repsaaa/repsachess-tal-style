@@ -112,6 +112,7 @@ button { color: inherit; }
 .control-divider { width: 1px; height: 22px; background: var(--line); }
 .continuous-control { min-height: 40px; padding: 0 11px; border: 1px solid #7258a3; border-radius: 8px; background: #30243f; color: #e3d5ff; cursor: pointer; font-size: 10px; }
 .history-panel, .recommendation-card { padding: 14px; border: 1px solid var(--line); border-radius: 11px; background: var(--panel); }
+.recommendation-basis { display: block; margin-top: 8px; color: var(--muted); font-size: 11px; line-height: 1.4; }
 .panel-heading { display: flex; align-items: center; justify-content: space-between; }
 .panel-heading h2 { margin: 0; color: var(--text); font-size: 14px; font-weight: 620; }
 .panel-heading .eyebrow { margin-bottom: 3px; }

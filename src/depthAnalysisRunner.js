@@ -1,13 +1,15 @@
 import { Chess } from "chess.js";
 import {
   canonicalPositionId,
+  isCandidateSafe,
+  isSecondMoveWithinThreshold,
   isCompleteMultiPvSnapshot,
   isOrderedMultiPvPrefix,
   isValidStockfishLine,
   positionAfterUci
 } from "./core.js";
 
-export const ANALYSIS_DEPTH_BOUNDARIES = Object.freeze([3, 6, 9, 12]);
+export const ANALYSIS_DEPTH_BOUNDARIES = Object.freeze([2, 4, 6, 8, 10]);
 const ENGINE_VERSION = "Stockfish 19 Full";
 
 function identity(line) {
@@ -30,32 +32,75 @@ function validScoreLine(line, fen, depth) {
     isValidStockfishLine(fen, line, canonicalPositionId(fen)));
 }
 
-function normalizeSelection(selection, rootLines, baseSnapshot) {
-  const byIdentity = new Map(rootLines.map((line) => [identity(line), line]));
-  const resolve = (line) => {
-    if (!line) return null;
-    return byIdentity.get(identity(line)) || null;
+/** Child search scores are from the opponent-to-move perspective. Convert once
+ * to the root mover's perspective before ranking and threshold checks. */
+export function rootMoverScoreFromChild(line) {
+  if (!line) return null;
+  const hasCp = typeof line.cp === "number" || (typeof line.cp === "string" && line.cp.trim() !== "");
+  if (line.mate == null ? (!hasCp || !Number.isFinite(Number(line.cp)))
+    : (line.cp != null || !Number.isInteger(Number(line.mate)))) return null;
+  return {
+    cp: line.cp == null ? null : -Number(line.cp),
+    mate: line.mate == null ? null : -Number(line.mate),
+    wdl: Array.isArray(line.wdl) && line.wdl.length === 3
+      ? [Number(line.wdl[2]), Number(line.wdl[1]), Number(line.wdl[0])]
+      : null,
+    bound: line.bound ?? null
   };
-  let roles;
-  if (Array.isArray(selection)) {
-    roles = { best: resolve(selection[0]), second: resolve(selection[1]), creative: resolve(selection[2]) };
-  } else if (selection && typeof selection === "object") {
-    roles = { best: resolve(selection.best), second: resolve(selection.second), creative: resolve(selection.creative) };
-  } else {
-    roles = {
-      best: resolve(baseSnapshot?.best) || rootLines[0] || null,
-      second: resolve(baseSnapshot?.second) || rootLines[1] || null,
-      creative: resolve(baseSnapshot?.creative) || rootLines[2] || null
-    };
+}
+
+function mateRank(score) {
+  const mate = Number(score.mate);
+  return mate > 0 ? 100000 - mate : mate < 0 ? -100000 - mate : 0;
+}
+
+function expectedScore(score) {
+  if (!Array.isArray(score?.wdl) || score.wdl.length !== 3) return null;
+  const values = score.wdl.map(Number);
+  const total = values.reduce((sum, value) => sum + value, 0);
+  if (values.some((value) => !Number.isFinite(value) || value < 0) || total <= 0) return null;
+  return (values[0] + values[1] / 2) / total;
+}
+
+function compareRootMoverScores(a, b) {
+  const left = a.comparisonScore;
+  const right = b.comparisonScore;
+  const leftMate = left.mate != null;
+  const rightMate = right.mate != null;
+  if (!leftMate && !rightMate) return Number(right.cp) - Number(left.cp);
+  if (leftMate && rightMate) return mateRank(right) - mateRank(left);
+  const leftWdl = expectedScore(left);
+  const rightWdl = expectedScore(right);
+  if (leftWdl == null || rightWdl == null) return null;
+  return rightWdl - leftWdl;
+}
+
+/** Rank the checked root-MultiPV candidate pool using the same child-FEN
+ * evaluations displayed on cards. This is a ranking among checked candidates,
+ * not a proof over all legal moves. */
+export function rankEvaluatedCandidates(candidates, maxLoss = 50) {
+  const evaluated = (candidates || []).map((candidate) => {
+    const line = candidate?.afterMoveEvaluation?.line;
+    const comparisonScore = rootMoverScoreFromChild(line);
+    return comparisonScore ? { ...candidate, comparisonScore } : null;
+  }).filter(Boolean);
+  if (!evaluated.length) return { rankedCandidates: [], best: null, second: null, creative: null, comparable: true };
+  let comparable = true;
+  for (let i = 0; i < evaluated.length && comparable; i += 1) {
+    for (let j = i + 1; j < evaluated.length; j += 1) {
+      if (compareRootMoverScores(evaluated[i], evaluated[j]) === null) { comparable = false; break; }
+    }
   }
-  const seenUci = new Set();
-  for (const role of ["best", "second", "creative"]) {
-    const line = roles[role];
-    if (!line) continue;
-    if (seenUci.has(line.uci)) roles[role] = null;
-    else seenUci.add(line.uci);
-  }
-  return roles;
+  if (!comparable) return { rankedCandidates: [], best: null, second: null, creative: null, comparable: false };
+  const rankedCandidates = evaluated.slice().sort((a, b) => compareRootMoverScores(a, b));
+  const best = rankedCandidates[0] || null;
+  const candidateSecond = rankedCandidates[1] || null;
+  const second = candidateSecond && isSecondMoveWithinThreshold(best.comparisonScore, candidateSecond.comparisonScore, maxLoss)
+    ? candidateSecond : null;
+  const creative = best ? rankedCandidates.slice(2)
+    .filter((candidate) => isCandidateSafe(best.comparisonScore, candidate.comparisonScore, maxLoss))
+    .at(-1) || null : null;
+  return { rankedCandidates, best, second, creative, comparable: true };
 }
 
 /**
@@ -195,9 +240,11 @@ export class ProgressiveAnalysisRunner {
       }).filter(Boolean)
     };
     const byIdentity = new Map(rootSnapshot.candidates.map((line) => [identity(line), line]));
-    const selected = normalizeSelection(this.selectCandidates(projected), rootLines, projected);
-    const selectedKeys = [...new Set([selected.best, selected.second, selected.creative].filter(Boolean).map(identity))];
-    const candidates = selectedKeys.map((key) => byIdentity.get(key)).filter(Boolean);
+    const requested = this.selectCandidates(projected);
+    const selectedCandidates = Array.isArray(requested) ? requested
+      : Array.isArray(requested?.candidates) ? requested.candidates : null;
+    const candidates = (selectedCandidates || [projected.best, projected.second, projected.creative])
+      .filter(Boolean).map((line) => byIdentity.get(identity(line))).filter(Boolean);
     const uniqueUci = new Set();
     const queue = [];
     for (const candidate of candidates) {
@@ -205,20 +252,29 @@ export class ProgressiveAnalysisRunner {
       uniqueUci.add(candidate.uci);
       queue.push(candidate);
     }
-    const selectedMap = {
-      best: selected.best ? byIdentity.get(identity(selected.best)) || null : null,
-      second: selected.second ? byIdentity.get(identity(selected.second)) || null : null,
-      creative: selected.creative ? byIdentity.get(identity(selected.creative)) || null : null
-    };
+    const maxLoss = Number.isFinite(Number(requested?.maxLoss)) ? Number(requested.maxLoss) : 50;
     const finish = () => {
       if (!this.isLive(token)) return;
-      const byId = new Map(rootSnapshot.candidates.map((line) => [identity(line), line]));
+      const ranked = rankEvaluatedCandidates(rootSnapshot.candidates, maxLoss);
+      const rankedById = new Map(ranked.rankedCandidates.map((line) => [identity(line), line]));
+      const candidatesWithScores = rootSnapshot.candidates.map((line) => {
+        const evaluated = rankedById.get(identity(line));
+        return Object.freeze(evaluated || line);
+      });
+      const byId = new Map(candidatesWithScores.map((line) => [identity(line), line]));
       const snapshot = Object.freeze({
         ...rootSnapshot,
-        candidates: Object.freeze(rootSnapshot.candidates.map((line) => Object.freeze(line))),
-        best: selectedMap.best ? byId.get(identity(selectedMap.best)) || null : null,
-        second: selectedMap.second ? byId.get(identity(selectedMap.second)) || null : null,
-        creative: selectedMap.creative ? byId.get(identity(selectedMap.creative)) || null : null
+        candidates: Object.freeze(candidatesWithScores),
+        objectiveBest: projected.best || rootSnapshot.candidates[0] || null,
+        best: ranked.best ? byId.get(identity(ranked.best)) || null : null,
+        second: ranked.second ? byId.get(identity(ranked.second)) || null : null,
+        creative: ranked.creative ? byId.get(identity(ranked.creative)) || null : null,
+        rankedCandidates: Object.freeze(ranked.rankedCandidates.map((line) => byId.get(identity(line))).filter(Boolean)),
+        rankingBasis: "post-move-stockfish",
+        rankingComplete: candidates.length === rootSnapshot.candidates.length && ranked.rankedCandidates.length === rootSnapshot.candidates.length,
+        rankingComparable: ranked.comparable,
+        rankingCount: ranked.rankedCandidates.length,
+        rankingPoolSize: rootSnapshot.candidates.length
       });
       const payload = Object.freeze({ snapshot, depth, final, rootLines: Object.freeze(rootLines.slice()), analysisId: token.analysisId, configKey: token.configKey });
       token.lastPublished = snapshot;

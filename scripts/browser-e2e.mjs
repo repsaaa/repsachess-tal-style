@@ -44,13 +44,42 @@ const installFakeWorker = () => {
       }
       if (message === "stop") queueMicrotask(() => this.emit("bestmove (none)"));
     }
-    moves(fen = this.fen) { return (fen.split(" ")[1] === "b" ? blackMoves : whiteMoves).map((lan) => ({ lan })); }
+    moves(fen = this.fen) {
+      const board = new Map();
+      const rows = fen.split(" ")[0].split("/");
+      for (let row = 0; row < 8; row += 1) {
+        let file = 0;
+        for (const token of rows[row]) {
+          if (/\d/.test(token)) file += Number(token);
+          else board.set(String.fromCharCode(97 + file++) + String(8 - row), token);
+        }
+      }
+      const blackToMove = fen.split(" ")[1] === "b";
+      const candidates = blackToMove ? blackMoves : whiteMoves;
+      return candidates.filter((lan) => {
+        const from = board.get(lan.slice(0, 2));
+        const to = board.get(lan.slice(2, 4));
+        if (!from || (from === from.toLowerCase()) !== blackToMove || to && (to === to.toLowerCase()) === blackToMove) return false;
+        const dx = lan.charCodeAt(2) - lan.charCodeAt(0);
+        const dy = Number(lan[3]) - Number(lan[1]);
+        const type = from.toLowerCase();
+        if (type === "n") return Math.abs(dx) * Math.abs(dy) === 2;
+        if (type !== "p") return false;
+        const direction = blackToMove ? -1 : 1;
+        if (dx !== 0 || dy !== direction && dy !== direction * 2) return false;
+        if (to) return false;
+        if (Math.abs(dy) === 2) {
+          const middle = lan.slice(0, 2)[0] + String(Number(lan[1]) + direction);
+          if (board.has(middle) || Number(lan[1]) !== (blackToMove ? 7 : 2)) return false;
+        }
+        return true;
+      }).map((lan) => ({ lan }));
+    }
     emitLine(depth, rank, cp = 45 - rank * 2, wdl = [500, 300, 200]) {
       const blackToMove = this.fen.split(" ")[1] === "b";
       const move = this.moves()[rank - 1];
       if (!move) throw new Error(`rank ${rank} is legal for ${this.fen}`);
-      const reply = blackToMove ? "g1f3" : "e7e5";
-      const pv = move.lan + " " + reply;
+      const pv = move.lan;
       this.snapshotPvs.get(depth)?.set(rank, move.lan);
       this.emit("info depth " + depth + " seldepth " + (depth + 1) + " multipv " + rank +
         " score cp " + cp + " wdl " + wdl.join(" ") + " pv " + pv);
@@ -110,19 +139,20 @@ async function completeStage(page, depth, rootOptions = {}) {
 
   let observed = before.go.length;
   let childResponses = 0;
-  for (let count = 0; count < 4; count += 1) {
+  for (let count = 0; count < 12; count += 1) {
     const hasNextJob = await page.waitForFunction(({ workerIndex, observed }) => window.__fakeStockfish.workers[workerIndex]?.go.length > observed,
-      { workerIndex, observed }, { timeout: depth === 12 ? 1500 : 30000 }).then(() => true).catch(() => false);
-    if (!hasNextJob && depth === 12) break;
+      { workerIndex, observed }, { timeout: depth === 10 ? 1500 : 30000 }).then(() => true).catch(() => false);
+    if (!hasNextJob && depth === 10) break;
     assert.ok(hasNextJob, `Stockfish schedules the next stage after depth ${depth}`);
     const current = await workerInfo(page);
     const job = current.go.at(-1);
     if (job.fen === rootFen && job.depth !== depth) break;
-    await page.evaluate(({ depth }) => {
+    const childCp = rootOptions.childCps?.[childResponses] ?? -77;
+    await page.evaluate(({ depth, childCp }) => {
       const worker = window.__fakeStockfish.workers.at(-1);
-      worker.emitLine(depth, 1, -77, [700, 200, 100]);
+      worker.emitLine(depth, 1, childCp, [700, 200, 100]);
       worker.finish();
-    }, { depth });
+    }, { depth, childCp });
     childResponses += 1;
     observed = current.go.length;
   }
@@ -132,19 +162,29 @@ async function completeStage(page, depth, rootOptions = {}) {
 }
 
 try {
-  // Root recommendations publish only after complete snapshots; candidate-card values come from separate child-FEN searches.
+  // Root MultiPV supplies candidates; ranking and card scores both use child-FEN analyses.
   {
     const { context, page } = await openPage();
     const start = await workerInfo(page);
-    assert.equal(start.go[0].depth, 3, "first root search starts at the first coherent boundary");
+    assert.equal(start.go[0].depth, 2, "first root search starts at the first coherent boundary");
     assert.equal(start.go[0].multipv, 10, "the full root candidate pool uses MultiPV 10");
     assert.equal(await page.locator(".move-arrow").count(), 0, "no synthetic arrow appears while Stockfish is still searching");
 
-    await completeStage(page, 3, { cp: 23, wdl: [800, 100, 100] });
+    await completeStage(page, 2, { cp: 23, wdl: [800, 100, 100], childCps: [-40, -89, -120, -110, -91, -92, -93, -94, -95, -96] });
     await page.waitForFunction(() => document.querySelector(".move-arrow.arrow-best") && document.querySelector("#best-eval")?.textContent.includes("после хода"));
     assert.equal(await page.locator("#eval-value").innerText(), "+0.23", "the bar shows the root-FEN score");
-    assert.match(await page.locator("#best-eval").innerText(), /\+0\.77.*после хода.*белая перспектива.*глубина 3/,
+    assert.match(await page.locator("#best-eval").innerText(), /\+1\.20.*после хода.*белая перспектива.*глубина 2/,
       "the card shows the actual child-FEN score converted once to White perspective");
+    assert.equal(await page.locator(".best-item").getAttribute("data-uci"), "g1f3",
+      "a candidate ranked third by root MultiPV becomes best when its displayed child score is highest");
+    assert.equal(await page.locator(".second-item").getAttribute("data-uci"), "c2c4",
+      "the displayed second candidate follows the same child-score ranking and remains within 0.50");
+    assert.equal(await page.locator(".creative-item").getAttribute("data-uci"), "d2d4",
+      "creative selection applies the existing safe threshold to the same evaluated candidates");
+    assert.match(await page.locator(".recommendation-basis").innerText(), /среди 10 из 10 вариантов MultiPV/);
+    assert.deepEqual(await page.locator(".arrow-overlay .move-arrow").evaluateAll((els) => els.map((el) => el.getAttribute("class"))),
+      ["move-arrow arrow-creative", "move-arrow arrow-second", "move-arrow arrow-best"],
+      "blue paints above gray and violet when the SVG arrows overlap");
     assert.equal(await page.locator(".eval-white-fill").evaluate((el) => el.style.height), "82.2%", "the scale uses root WDL from the same root line");
     assert.equal(await page.locator(".recommendation-line").count(), 3, "all three hint cards show their own legal SAN continuation");
     assert.equal(await page.locator(".move-arrow.arrow-second").count(), 1);
@@ -152,16 +192,16 @@ try {
     await page.screenshot({ path: resolve(screenshots, "analysis-desktop-progressive.png"), fullPage: true });
 
     const beforeNext = await workerInfo(page);
-    assert.equal(beforeNext.go.at(-1).depth, 6, "analysis deepens only after the stage and child checks finish");
+    assert.equal(beforeNext.go.at(-1).depth, 4, "analysis deepens only after the stage and child checks finish");
     const oldArrow = await page.locator(".move-arrow.arrow-best").getAttribute("data-uci");
-    await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emitLine(6, 1, 200));
+    await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emitLine(4, 1, 200));
     assert.equal(await page.locator(".move-arrow.arrow-best").getAttribute("data-uci"), oldArrow,
       "partial PV1 info cannot replace the last complete stage");
-    for (const depth of [6, 9, 12]) await completeStage(page, depth);
-    assert.match(await page.locator("#best-eval").innerText(), /глубина 12/);
+    for (const depth of [4, 6, 8, 10]) await completeStage(page, depth);
+    assert.match(await page.locator("#best-eval").innerText(), /глубина 10/);
     const frozenMove = await page.locator(".move-arrow.arrow-best").getAttribute("data-uci");
     const frozenEval = await page.locator("#eval-value").innerText();
-    assert.equal((await workerInfo(page)).go.at(-1).depth, 12, "no search is scheduled beyond target depth");
+    assert.equal((await workerInfo(page)).go.at(-1).depth, 10, "no search is scheduled beyond target depth");
     await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emit("info depth 30 multipv 1 score cp 999 pv d2d4"));
     assert.equal(await page.locator(".move-arrow.arrow-best").getAttribute("data-uci"), frozenMove);
     assert.equal(await page.locator("#eval-value").innerText(), frozenEval, "late messages cannot mutate the frozen result");
@@ -171,12 +211,13 @@ try {
   // Playing an actually displayed hint saves its own child score; the new search changes recommendations independently.
   {
     const { context, page } = await openPage({ width: 390, height: 844 }, true);
-    await completeStage(page, 3, { cp: 23, wdl: [800, 100, 100] });
+    await completeStage(page, 2, { cp: 23, wdl: [800, 100, 100] });
     await page.screenshot({ path: resolve(screenshots, "analysis-mobile-progressive.png"), fullPage: true });
     const uci = await page.locator(".recommendation-card .best-item").getAttribute("data-uci");
+    await completeStage(page, 4);
     await completeStage(page, 6);
-    await completeStage(page, 9);
-    await completeStage(page, 12);
+    await completeStage(page, 8);
+    await completeStage(page, 10);
     const beforeMove = await workerInfo(page);
     const previousCachedWhiteScore = await page.locator("#best-eval").innerText();
     const searches = beforeMove.go.length;
@@ -186,14 +227,15 @@ try {
     const heldScale = await page.locator("#eval-value").innerText();
     assert.equal(heldScale, "+0.77", "played hint keeps its child-FEN prediction while the new root search starts");
     assert.match(previousCachedWhiteScore, /после хода/);
-    await completeStage(page, 3, { cp: -28, wdl: [400, 400, 200] });
+    await completeStage(page, 2, { cp: -28, wdl: [400, 400, 200] });
     assert.equal(await page.locator("#eval-value").innerText(), "+0.77", "a shallower new root snapshot does not overwrite the deeper exact child-FEN evaluation");
+    await completeStage(page, 4);
     await completeStage(page, 6);
-    await completeStage(page, 9);
-    await completeStage(page, 12, { cp: 45, wdl: [500, 300, 200] });
+    await completeStage(page, 8);
+    await completeStage(page, 10, { cp: 45, wdl: [500, 300, 200] });
     assert.equal(await page.locator("#eval-value").innerText(), "+0.77",
-      "an equal-depth root MultiPV evaluation does not overwrite the played hint's depth-12 child forecast");
-    assert.equal((await workerInfo(page)).go.at(-1).depth, 12, "the new-position search also stops after depth 12");
+      "an equal-depth root MultiPV evaluation does not overwrite the played hint's depth-10 child forecast");
+    assert.equal((await workerInfo(page)).go.at(-1).depth, 10, "the new-position search also stops after depth 10");
     const newBestSan = await page.locator("#best-move").innerText();
     const newRootFen = (await workerInfo(page)).go.filter((job) => job.multipv === 10).at(-1).fen;
     assert.ok(new Chess(newRootFen).moves().includes(newBestSan), "new recommendations are legal moves from the new current FEN");
@@ -203,7 +245,7 @@ try {
   // Manual stop during the next root search keeps the last child-enriched, coherent stage.
   {
     const { context, page } = await openPage();
-    await completeStage(page, 3);
+    await completeStage(page, 2);
     const arrow = await page.locator(".move-arrow.arrow-best").getAttribute("data-uci");
     const cardScore = await page.locator("#best-eval").innerText();
     await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emitLine(6, 1, 200));
@@ -220,7 +262,7 @@ try {
     const { context, page } = await openPage();
     await page.evaluate(() => {
       const worker = window.__fakeStockfish.workers.at(-1);
-      worker.emitSnapshot(3, worker.multipv);
+      worker.emitSnapshot(2, worker.multipv);
       worker.finish();
     });
     await page.waitForFunction(() => window.__fakeStockfish.workers.at(-1).go.length > 1,
@@ -242,13 +284,13 @@ try {
     await page.locator('[data-action="analyze-position"]').first().click();
     await page.waitForFunction(() => window.__fakeStockfish.workers.at(-1).go.length > 0);
     const afterApply = await workerInfo(page);
-    assert.equal(afterApply.go.at(-1).depth, 3);
+    assert.equal(afterApply.go.at(-1).depth, 2);
     assert.notEqual(afterApply.go.at(-1).fen, "", "applied editor position enters the regular analysis path");
     assert.ok(beforeApply.go.length > 0, "the original position had an active local search before opening editor");
     await context.close();
   }
 
-  console.log("Browser E2E passed: coherent 3/6/9/12 stages, exact post-move child evaluations, equal-depth forecast retention, frozen final result, current-FEN scale, and editor apply.");
+  console.log("Browser E2E passed: coherent 2/4/6/8/10 stages, child-evaluation ranking, exact post-move forecasts, equal-depth retention, frozen final result, current-FEN scale, and editor apply.");
   console.log("Screenshots: " + screenshots);
 } finally {
   await browser.close();

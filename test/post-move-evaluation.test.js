@@ -5,7 +5,7 @@ import { START_FEN, canonicalPositionId, evaluationBarFill, formatWhitePerspecti
 import { capturePlayedMoveEvaluation, evaluationForCurrentPosition, finalizeUnavailablePostMoveEvaluations,
   positionEvaluationForNode } from "../src/postMoveEvaluation.js";
 
-const CONFIG = { profile: "progressive", depth: 12, maxLoss: 50, engine: "full" };
+const CONFIG = { profile: "progressive", depth: 10, maxLoss: 50, engine: "full" };
 const CONFIG_KEY = JSON.stringify(CONFIG);
 const ENGINE = "Stockfish 19 Full";
 
@@ -13,7 +13,7 @@ function legalFirstUci(fen) {
   return new Chess(fen).moves({ verbose: true })[0].lan;
 }
 
-function evaluatedChild(fen, uci, cp, wdl, mate = null, depth = 12) {
+function evaluatedChild(fen, uci, cp, wdl, mate = null, depth = 10) {
   const resultingFen = positionAfterUci(fen, uci);
   const resultingPositionId = canonicalPositionId(resultingFen);
   const reply = legalFirstUci(resultingFen);
@@ -33,13 +33,13 @@ function makeSnapshot(fen) {
   const candidates = moves.map((move, index) => {
     const childFen = positionAfterUci(fen, move.lan);
     return {
-      fen, positionId, analysisId: 7, configKey: CONFIG_KEY, source: "stockfish", depth: 12,
+      fen, positionId, analysisId: 7, configKey: CONFIG_KEY, source: "stockfish", depth: 10,
       multipv: index + 1, uci: move.lan, pv: move.lan, cp: cpValues[index], mate: null,
       wdl: [620 - index * 20, 280 + index * 20, 100],
       afterMoveEvaluation: evaluatedChild(fen, move.lan, [70, 40, 20][index], [700, 200, 100])
     };
   });
-  return { source: "stockfish", positionId, configKey: CONFIG_KEY, objectiveDepth: 12,
+  return { source: "stockfish", positionId, configKey: CONFIG_KEY, objectiveDepth: 10,
     analysisId: 7, expectedPvs: candidates.length, candidates, best: candidates[0],
     second: candidates[1], creative: candidates[2] };
 }
@@ -105,7 +105,7 @@ test("the current-FEN scale holds the played-line forecast through equal depth, 
   assert.equal(held.turn, "b", "after e4, score conversion uses the resulting side-to-move exactly once");
   assert.equal(held.source, "stockfish");
 
-  const equalDepthSearch = samePositionSearch(12, -28, [300, 400, 300]);
+  const equalDepthSearch = samePositionSearch(10, -28, [300, 400, 300]);
   equalDepthSearch.best = { cp: -28, mate: null, wdl: [590, 260, 150] };
   const equalDepth = evaluationForCurrentPosition(node, afterFen, CONFIG, equalDepthSearch);
   assert.equal(equalDepth.candidate.cp, -23, "equal-depth root MultiPV (+0.28 for White) cannot replace the saved child forecast (+0.23)");
@@ -121,7 +121,7 @@ test("the current-FEN scale holds the played-line forecast through equal depth, 
   assert.equal(evaluationForCurrentPosition(node, afterFen, CONFIG, mismatchedConfig).candidate.cp, -23,
     "a deeper search with a different configuration cannot overwrite the exact saved forecast");
 
-  const newer = samePositionSearch(13, -12, [350, 450, 200]);
+  const newer = samePositionSearch(11, -12, [350, 450, 200]);
   const updated = evaluationForCurrentPosition(node, afterFen, CONFIG, newer);
   assert.equal(updated.candidate.cp, -12, "a newer/deeper actual search for the current FEN can replace the cached child score");
   assert.deepEqual(updated.candidate.wdl, [350, 450, 200]);

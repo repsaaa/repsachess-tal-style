@@ -79,7 +79,7 @@ export function evaluationForCurrentPosition(node, currentFen, config = {}, sear
   if (cached && (!comparableRootSearch || cached.depth >= Number(searchResult.objectiveDepth))) {
     return Object.freeze({ candidate: cached.line, turn, cached, source: "stockfish" });
   }
-  return Object.freeze({ candidate: searchResult?.best || null, turn, cached: null, source: searchResult?.source || null });
+  return Object.freeze({ candidate: searchResult?.objectiveBest || searchResult?.best || null, turn, cached: null, source: searchResult?.source || null });
 }
 
 /** Close an interrupted search without leaving UI rows that claim a child score is still running. */
