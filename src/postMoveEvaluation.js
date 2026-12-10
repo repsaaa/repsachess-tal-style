@@ -66,12 +66,17 @@ export function positionEvaluationForNode(node, currentFen, config = {}) {
   } catch { return null; }
 }
 
-/** Prefer a deeper exact child-FEN result until the active search produces a newer/deeper result. */
+/** Keep the played-line forecast until a strictly deeper Stockfish search of this exact FEN/config exists. */
 export function evaluationForCurrentPosition(node, currentFen, config = {}, searchResult = null) {
   let turn = "w";
   try { turn = new Chess(currentFen).turn(); } catch { /* Invalid drafts have no engine evaluation. */ }
   const cached = positionEvaluationForNode(node, currentFen, config);
-  if (cached && (!searchResult?.best || cached.depth > Number(searchResult.objectiveDepth || 0))) {
+  let currentPositionId = null;
+  try { currentPositionId = canonicalPositionId(currentFen); } catch { /* No valid position to match. */ }
+  const comparableRootSearch = cached && searchResult?.source === "stockfish" &&
+    searchResult.positionId === currentPositionId && searchResult.configKey === cached.configKey &&
+    Number.isInteger(searchResult.objectiveDepth) && searchResult.objectiveDepth > 0;
+  if (cached && (!comparableRootSearch || cached.depth >= Number(searchResult.objectiveDepth))) {
     return Object.freeze({ candidate: cached.line, turn, cached, source: "stockfish" });
   }
   return Object.freeze({ candidate: searchResult?.best || null, turn, cached: null, source: searchResult?.source || null });

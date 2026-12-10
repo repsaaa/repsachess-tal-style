@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Chess } from "chess.js";
-import { START_FEN, canonicalPositionId, positionAfterUci } from "../src/core.js";
+import { START_FEN, canonicalPositionId, evaluationBarFill, formatWhitePerspectiveEvaluation, positionAfterUci } from "../src/core.js";
 import { capturePlayedMoveEvaluation, evaluationForCurrentPosition, finalizeUnavailablePostMoveEvaluations,
   positionEvaluationForNode } from "../src/postMoveEvaluation.js";
 
@@ -86,21 +86,42 @@ test("mate child result retains actual mate and WDL without cp conversion", () =
   assert.deepEqual(evaluation.line.wdl, [980, 20, 0]);
 });
 
-test("the current-FEN scale uses one exact child evaluation and WDL, then accepts a newer search of that FEN", () => {
+test("the current-FEN scale holds the played-line forecast through equal depth, then accepts a strictly deeper search", () => {
   const snapshot = makeSnapshot(START_FEN);
   const uci = snapshot.best.uci;
   const afterFen = positionAfterUci(START_FEN, uci);
+  snapshot.best.afterMoveEvaluation = evaluatedChild(START_FEN, uci, -23, [650, 240, 110]);
   const evaluation = capturePlayedMoveEvaluation(snapshot, START_FEN, uci, afterFen, CONFIG);
   const node = makeNode(afterFen, { fen: START_FEN }, uci, evaluation);
 
-  const earlyNewSearch = { source: "stockfish", objectiveDepth: 3, best: { cp: -28, mate: null, wdl: [300, 400, 300] } };
+  const samePositionSearch = (objectiveDepth, cp, wdl) => ({
+    source: "stockfish", positionId: canonicalPositionId(afterFen), configKey: CONFIG_KEY, objectiveDepth,
+    best: { cp, mate: null, wdl }
+  });
+  const earlyNewSearch = samePositionSearch(3, -28, [300, 400, 300]);
   const held = evaluationForCurrentPosition(node, afterFen, CONFIG, earlyNewSearch);
-  assert.equal(held.candidate.cp, 70, "child-FEN +0.70 is kept while a shallower root search is running");
-  assert.deepEqual(held.candidate.wdl, [700, 200, 100], "the scale uses WDL from the same saved child line");
+  assert.equal(held.candidate.cp, -23, "saved child-FEN Stockfish score remains +0.23 from White's perspective while a shallower root search is running");
+  assert.deepEqual(held.candidate.wdl, [650, 240, 110], "the scale uses WDL from the same saved child line");
   assert.equal(held.turn, "b", "after e4, score conversion uses the resulting side-to-move exactly once");
   assert.equal(held.source, "stockfish");
 
-  const newer = { source: "stockfish", objectiveDepth: 9, best: { cp: -12, mate: null, wdl: [350, 450, 200] } };
+  const equalDepthSearch = samePositionSearch(6, -28, [300, 400, 300]);
+  equalDepthSearch.best = { cp: -28, mate: null, wdl: [590, 260, 150] };
+  const equalDepth = evaluationForCurrentPosition(node, afterFen, CONFIG, equalDepthSearch);
+  assert.equal(equalDepth.candidate.cp, -23, "equal-depth root MultiPV (+0.28 for White) cannot replace the saved child forecast (+0.23)");
+  assert.deepEqual(equalDepth.candidate.wdl, [650, 240, 110]);
+  assert.equal(formatWhitePerspectiveEvaluation(equalDepth.candidate, equalDepth.turn), "+0.23");
+  assert.equal(formatWhitePerspectiveEvaluation(equalDepthSearch.best, equalDepth.turn), "+0.28");
+  assert.equal(evaluationBarFill(equalDepth.candidate, equalDepth.turn), evaluationBarFill(held.candidate, held.turn),
+    "the displayed WDL scale does not jump when the root search reaches the saved depth");
+  assert.ok(Math.abs(evaluationBarFill(equalDepth.candidate, equalDepth.turn) - 25.16) < 1e-10,
+    "the displayed scale fill remains the saved child WDL (23% expected score for White)");
+
+  const mismatchedConfig = { ...samePositionSearch(20, -40, [500, 300, 200]), configKey: "different-config" };
+  assert.equal(evaluationForCurrentPosition(node, afterFen, CONFIG, mismatchedConfig).candidate.cp, -23,
+    "a deeper search with a different configuration cannot overwrite the exact saved forecast");
+
+  const newer = samePositionSearch(9, -12, [350, 450, 200]);
   const updated = evaluationForCurrentPosition(node, afterFen, CONFIG, newer);
   assert.equal(updated.candidate.cp, -12, "a newer/deeper actual search for the current FEN can replace the cached child score");
   assert.deepEqual(updated.candidate.wdl, [350, 450, 200]);
