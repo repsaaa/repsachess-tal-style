@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { UciEngine } from "../src/uciEngine.js";
+import { ANALYSIS_TARGET_DEPTH } from "../src/analysisConfig.js";
 
 const START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 const MATE = "7k/6Q1/6K1/8/8/8/8/8 b - - 0 1";
@@ -173,7 +174,7 @@ test("UCI final snapshot truncates contradictory ranks without inventing a bette
   }
 });
 
-test("one go depth-ten search streams progressive lines, finalizes at bestmove, and then stops", () => {
+test("one configured-depth search streams progressive lines, finalizes at bestmove, and then stops", () => {
   const runtime = installWorker();
   const engine = new UciEngine("stockfish.js");
   let finalLines = null;
@@ -207,17 +208,17 @@ test("one go depth-ten search streams progressive lines, finalizes at bestmove, 
   }
 });
 
-test("search-start instrumentation fires with the exact request immediately before go", () => {
+test("search-start instrumentation fires with the configured final depth immediately before go", () => {
   const runtime = installWorker();
   const engine = new UciEngine("stockfish.js");
   const starts = [];
   engine.onSearchStart = (request) => starts.push(request);
   try {
-    engine.requestAnalysis({ fen: START, multipv: 5, depth: 12 });
+    engine.requestAnalysis({ fen: START, multipv: 5, depth: ANALYSIS_TARGET_DEPTH });
     const worker = runtime.workers[0];
     ready(engine, worker);
-    assert.deepEqual(starts, [{ fen: START, multipv: 5, depth: 12 }]);
-    assert.equal(worker.commands.at(-1), "go depth 12", "the timing mark corresponds to a dispatched UCI search");
+    assert.deepEqual(starts, [{ fen: START, multipv: 5, depth: ANALYSIS_TARGET_DEPTH }]);
+    assert.equal(worker.commands.at(-1), "go depth " + ANALYSIS_TARGET_DEPTH, "the timing mark corresponds to a dispatched UCI search");
   } finally { engine.terminate(); runtime.restore(); }
 });
 

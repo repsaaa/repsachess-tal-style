@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { canonicalPositionId } from "../src/core.js";
 import { AnalysisController, retainStrongerSnapshot, resolveSearchTimeoutResult } from "../src/analysisController.js";
+import { ANALYSIS_TARGET_DEPTH } from "../src/analysisConfig.js";
 
 const fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 const moves = ["e2e4", "d2d4", "g1f3", "c2c4", "b1c3"];
@@ -14,17 +15,17 @@ function linesAt(depth, scores = [40, 35, 18, 12, 4], generation = depth) {
 }
 
 test("accepts monotonic, validated root MultiPV snapshots for one analysis identity", () => {
-  const controller = new AnalysisController({ fen, config: { engineProfile: "full" }, targetDepth: 12 });
+  const controller = new AnalysisController({ fen, config: { engineProfile: "full" }, targetDepth: ANALYSIS_TARGET_DEPTH });
   assert.equal(controller.acceptObjectiveSnapshot(linesAt(8), 5), true);
   assert.equal(controller.acceptObjectiveSnapshot(linesAt(8, [39, 34, 17, 11, 3]), 5), false);
   assert.equal(controller.acceptObjectiveSnapshot(linesAt(6), 5), false);
-  assert.equal(controller.acceptObjectiveSnapshot(linesAt(12), 5), true);
-  assert.equal(controller.objectiveDepth, 12);
-  assert.deepEqual(controller.objectiveSnapshot.map((line) => line.depth), [12, 12, 12, 12, 12]);
+  assert.equal(controller.acceptObjectiveSnapshot(linesAt(ANALYSIS_TARGET_DEPTH), 5), true);
+  assert.equal(controller.objectiveDepth, ANALYSIS_TARGET_DEPTH);
+  assert.deepEqual(controller.objectiveSnapshot.map((line) => line.depth), Array(5).fill(ANALYSIS_TARGET_DEPTH));
 });
 
 test("progress snapshots expose root candidates and objective best without inventing recommendation roles", () => {
-  const controller = new AnalysisController({ fen, targetDepth: 12, config: { maxLoss: 50 } });
+  const controller = new AnalysisController({ fen, targetDepth: ANALYSIS_TARGET_DEPTH, config: { maxLoss: 50 } });
   const progress = controller.acceptProgressLines(linesAt(4), 5);
   assert.deepEqual(progress.rootCandidates.map((line) => line.multipv), [1, 2, 3, 4, 5]);
   assert.equal(progress.objectiveBest.uci, "e2e4");
@@ -33,7 +34,7 @@ test("progress snapshots expose root candidates and objective best without inven
 });
 
 test("progress will not mix a partial new generation into a previously published full root pool", () => {
-  const controller = new AnalysisController({ fen, targetDepth: 12 });
+  const controller = new AnalysisController({ fen, targetDepth: ANALYSIS_TARGET_DEPTH });
   const original = controller.acceptProgressLines(linesAt(8, undefined, 1), 5);
   assert.ok(original);
   assert.equal(controller.acceptProgressLines(linesAt(10, [60], 2), 5), null);
@@ -45,8 +46,8 @@ test("progress will not mix a partial new generation into a previously published
 });
 
 test("publishes a frozen target-depth result with the raw root rank order", () => {
-  const controller = new AnalysisController({ fen, targetDepth: 12 });
-  assert.equal(controller.acceptObjectiveSnapshot(linesAt(12), 5), true);
+  const controller = new AnalysisController({ fen, targetDepth: ANALYSIS_TARGET_DEPTH });
+  assert.equal(controller.acceptObjectiveSnapshot(linesAt(ANALYSIS_TARGET_DEPTH), 5), true);
   const result = controller.publishFinal();
   assert.equal(result.complete, true);
   assert.equal(result.targetReached, true);
@@ -57,7 +58,7 @@ test("publishes a frozen target-depth result with the raw root rank order", () =
 });
 
 test("partial timeout preserves the last coherent progress set and marks it partial", () => {
-  const controller = new AnalysisController({ fen, targetDepth: 12 });
+  const controller = new AnalysisController({ fen, targetDepth: ANALYSIS_TARGET_DEPTH });
   const progress = controller.acceptProgressLines(linesAt(8), 5);
   assert.ok(progress);
   const result = controller.publishFinal({ reason: "hard-timeout" });

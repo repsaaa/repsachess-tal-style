@@ -5,6 +5,7 @@ import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { Chess } from "chess.js";
 import { START_FEN } from "../src/core.js";
+import { ANALYSIS_DEPTH_BOUNDARIES, ANALYSIS_TARGET_DEPTH } from "../src/analysisConfig.js";
 
 const pages = process.argv.includes("--pages");
 const basePath = pages ? "/repsachess-tal-style/" : "/";
@@ -147,8 +148,8 @@ async function completeStage(page, depth, rootOptions = {}) {
   let childResponses = 0;
   for (let count = 0; count < 12; count += 1) {
     const hasNextJob = await page.waitForFunction(({ workerIndex, observed }) => window.__fakeStockfish.workers[workerIndex]?.go.length > observed,
-      { workerIndex, observed }, { timeout: depth === 12 ? 1500 : 30000 }).then(() => true).catch(() => false);
-    if (!hasNextJob && depth === 12) break;
+      { workerIndex, observed }, { timeout: depth === ANALYSIS_TARGET_DEPTH ? 1500 : 30000 }).then(() => true).catch(() => false);
+    if (!hasNextJob && depth === ANALYSIS_TARGET_DEPTH) break;
     assert.ok(hasNextJob, `Stockfish schedules the next stage after depth ${depth}`);
     const current = await workerInfo(page);
     const job = current.go.at(-1);
@@ -172,18 +173,18 @@ try {
   {
     const { context, page } = await openPage();
     const start = await workerInfo(page);
-    assert.equal(start.go[0].depth, 2, "first root search starts at the first coherent boundary");
+    assert.equal(start.go[0].depth, ANALYSIS_DEPTH_BOUNDARIES[0], "first root search starts at the first coherent boundary");
     assert.equal(start.go[0].multipv, 5, "the root candidate pool uses MultiPV 5");
     assert.equal(await page.evaluate(() => performance.getEntriesByName("repsachess:engine-ready").length), 1,
       "late UI status suppression still records the actual engine-ready performance mark");
     assert.equal(await page.locator(".move-arrow").count(), 0, "no synthetic arrow appears while Stockfish is still searching");
 
-    await completeStage(page, 2, { cp: 23, wdl: [800, 100, 100], childCps: [-40, -89, -120, -110, -91] });
+    await completeStage(page, 3, { cp: 23, wdl: [800, 100, 100], childCps: [-40, -89, -120, -110, -91] });
     await page.waitForFunction(() => document.querySelector('.recommendation-item[data-rank="1"]') && document.querySelector(".move-arrow.arrow-rank-1"));
     assert.equal(await page.locator("#eval-value").innerText(), "+0.23", "the bar shows the root-FEN score");
     assert.equal(await page.locator('.recommendation-item[data-rank="1"]').getAttribute("data-uci"), "g1f3",
       "a candidate from root MultiPV rank 3 becomes recommendation rank 1 by its checked child score");
-    assert.match(await page.locator('.recommendation-item[data-rank="1"] .recommendation-eval').innerText(), /\+1\.20.*после хода.*белая перспектива.*глубина 2/,
+    assert.match(await page.locator('.recommendation-item[data-rank="1"] .recommendation-eval').innerText(), /\+1\.20.*после хода.*белая перспектива.*глубина 3/,
       "the first card shows the actual child-FEN score once in White perspective");
     assert.equal(await page.locator('.recommendation-item[data-rank="2"]').getAttribute("data-uci"), "c2c4",
       "the next recommendation follows the same child-score ranking without a score-gap filter");
@@ -219,22 +220,22 @@ try {
     await page.screenshot({ path: resolve(screenshots, "analysis-desktop-progressive.png"), fullPage: true });
 
     const beforeNext = await workerInfo(page);
-    assert.equal(beforeNext.go.at(-1).depth, 4, "analysis deepens only after the stage and child checks finish");
+    assert.equal(beforeNext.go.at(-1).depth, 6, "analysis deepens only after the stage and child checks finish");
     const oldArrow = await page.locator(".move-arrow.arrow-rank-1").getAttribute("data-uci");
-    await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emitLine(4, 1, 200));
+    await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emitLine(6, 1, 200));
     assert.equal(await page.locator(".move-arrow.arrow-rank-1").getAttribute("data-uci"), oldArrow,
       "partial PV1 info cannot replace the last complete stage");
-    for (const depth of [4, 6, 8, 10, 12]) await completeStage(page, depth);
-    assert.match(await page.locator('.recommendation-item[data-rank="1"] .recommendation-eval').innerText(), /глубина 12/);
+    for (const depth of ANALYSIS_DEPTH_BOUNDARIES.slice(1)) await completeStage(page, depth);
+    assert.match(await page.locator('.recommendation-item[data-rank="1"] .recommendation-eval').innerText(), /глубина 15/);
     const frozenMove = await page.locator(".move-arrow.arrow-rank-1").getAttribute("data-uci");
     const frozenEval = await page.locator("#eval-value").innerText();
-    assert.equal((await workerInfo(page)).go.at(-1).depth, 12, "no search is scheduled beyond target depth");
+    assert.equal((await workerInfo(page)).go.at(-1).depth, ANALYSIS_TARGET_DEPTH, "no search is scheduled beyond target depth");
     const finalSearchCount = (await workerInfo(page)).go.length;
     const rootStages = (await workerInfo(page)).go.filter((job) => job.fen === start.go[0].fen && job.multipv === 5).map((job) => job.depth);
-    assert.deepEqual(rootStages, [2, 4, 6, 8, 10, 12], "all six root stages use the configured depth boundaries");
-    assert.equal(finalSearchCount, 36, "five candidates across six stages require exactly six roots plus thirty child checks");
+    assert.deepEqual(rootStages, ANALYSIS_DEPTH_BOUNDARIES, "all root stages use the configured depth boundaries");
+    assert.equal(finalSearchCount, 30, "five candidates across five stages require exactly five roots plus twenty-five child checks");
     await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emit("info depth 30 multipv 1 score cp 999 pv d2d4"));
-    assert.equal((await workerInfo(page)).go.length, finalSearchCount, "a frozen depth-12 analysis issues no more searches");
+    assert.equal((await workerInfo(page)).go.length, finalSearchCount, "a frozen target-depth analysis issues no more searches");
     assert.equal(await page.locator(".move-arrow.arrow-rank-1").getAttribute("data-uci"), frozenMove);
     assert.equal(await page.locator("#eval-value").innerText(), frozenEval, "late messages cannot mutate the frozen result");
     await context.close();
@@ -249,8 +250,8 @@ try {
     await page.waitForFunction(() => window.__fakeStockfish.workers.at(-1).go.at(-1)?.fen.includes(" b KQkq "));
     const root = await workerInfo(page);
     assert.equal(root.go.at(-1).multipv, 5);
-    assert.equal(root.go.at(-1).depth, 2);
-    await completeStage(page, 2, { cp: 23, wdl: [800, 100, 100], childCps: [-40, -89, -120, -110, -91] });
+    assert.equal(root.go.at(-1).depth, ANALYSIS_DEPTH_BOUNDARIES[0]);
+    await completeStage(page, 3, { cp: 23, wdl: [800, 100, 100], childCps: [-40, -89, -120, -110, -91] });
     assert.match(await page.locator(".turn-indicator").innerText(), /Ход чёрных/);
     assert.equal(await page.locator("#eval-value").innerText(), "−0.23", "the root evaluation remains in White perspective with Black to move");
     assert.equal(await page.locator('.recommendation-item[data-rank="1"]').getAttribute("data-multipv-rank"), "3",
@@ -268,14 +269,10 @@ try {
   // Playing an actually displayed hint saves its own child score; the new search changes recommendations independently.
   {
     const { context, page } = await openPage({ width: 390, height: 844 }, true);
-    await completeStage(page, 2, { cp: 23, wdl: [800, 100, 100] });
+    await completeStage(page, 3, { cp: 23, wdl: [800, 100, 100] });
     await page.screenshot({ path: resolve(screenshots, "analysis-mobile-progressive.png"), fullPage: true });
     const uci = await page.locator('.recommendation-card .recommendation-item[data-rank="1"]').getAttribute("data-uci");
-    await completeStage(page, 4);
-    await completeStage(page, 6);
-    await completeStage(page, 8);
-    await completeStage(page, 10);
-    await completeStage(page, 12);
+    for (const depth of ANALYSIS_DEPTH_BOUNDARIES.slice(1)) await completeStage(page, depth);
     assert.equal(await page.evaluate(() => performance.getEntriesByName("repsachess:analysis-complete").length), 1,
       "the final-result mark is set after final recommendation rendering");
     const beforeMove = await workerInfo(page);
@@ -287,15 +284,12 @@ try {
     const heldScale = await page.locator("#eval-value").innerText();
     assert.equal(heldScale, "+0.77", "played hint keeps its child-FEN prediction while the new root search starts");
     assert.match(previousCachedWhiteScore, /после хода/);
-    await completeStage(page, 2, { cp: -28, wdl: [400, 400, 200] });
+    await completeStage(page, 3, { cp: -28, wdl: [400, 400, 200] });
     assert.equal(await page.locator("#eval-value").innerText(), "+0.77", "a shallower new root snapshot does not overwrite the deeper exact child-FEN evaluation");
-    await completeStage(page, 4);
-    await completeStage(page, 6);
-    await completeStage(page, 8);
-    await completeStage(page, 10, { cp: 45, wdl: [500, 300, 200] });
+    for (const depth of ANALYSIS_DEPTH_BOUNDARIES.slice(1)) await completeStage(page, depth, depth === ANALYSIS_TARGET_DEPTH ? { cp: 45, wdl: [500, 300, 200] } : {});
     assert.equal(await page.locator("#eval-value").innerText(), "+0.77",
-      "an equal-depth root MultiPV evaluation does not overwrite the played hint's depth-12 child forecast");
-    assert.equal((await workerInfo(page)).go.at(-1).depth, 12, "the new-position search also stops after depth 12");
+      "an equal-depth root MultiPV evaluation does not overwrite the played hint's target-depth child forecast");
+    assert.equal((await workerInfo(page)).go.at(-1).depth, ANALYSIS_TARGET_DEPTH, "the new-position search also stops at target depth");
     const newBestSan = await page.locator('.recommendation-item[data-rank="1"] .recommendation-move').innerText();
     const newRootFen = (await workerInfo(page)).go.filter((job) => job.multipv === 5).at(-1).fen;
     assert.ok(new Chess(newRootFen).moves().includes(newBestSan), "new recommendations are legal moves from the new current FEN");
@@ -312,14 +306,14 @@ try {
     await page.waitForFunction((count) => window.__fakeStockfish.workers.at(-1).go.length > count,
       beforeReplay.go.length);
     assert.equal(await page.locator("#eval-value").innerText(), "+0.77",
-      "replaying the existing depth-12 branch before its new root analysis completes preserves its saved child forecast");
+      "replaying the existing target-depth branch before its new root analysis completes preserves its saved child forecast");
     await context.close();
   }
 
   // Manual stop during the next root search keeps the last child-enriched, coherent stage.
   {
     const { context, page } = await openPage();
-    await completeStage(page, 2);
+    await completeStage(page, 3);
     const arrow = await page.locator(".move-arrow.arrow-rank-1").getAttribute("data-uci");
     const cardScore = await page.locator('.recommendation-item[data-rank="1"] .recommendation-eval').innerText();
     await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emitLine(6, 1, 200));
@@ -336,7 +330,7 @@ try {
     const { context, page } = await openPage();
     await page.evaluate(() => {
       const worker = window.__fakeStockfish.workers.at(-1);
-      worker.emitSnapshot(2, worker.multipv);
+      worker.emitSnapshot(3, worker.multipv);
       worker.finish();
     });
     await page.waitForFunction(() => window.__fakeStockfish.workers.at(-1).go.length > 1,
@@ -432,14 +426,14 @@ try {
     await page.locator('[data-action="analyze-position"]').first().click();
     await page.waitForFunction((count) => window.__fakeStockfish.workers.at(-1).go.length === count + 1, searchCountBeforeApply);
     const afterApply = await workerInfo(page);
-    assert.equal(afterApply.go.at(-1).depth, 2);
+    assert.equal(afterApply.go.at(-1).depth, ANALYSIS_DEPTH_BOUNDARIES[0]);
     assert.equal(afterApply.go.length, searchCountBeforeApply + 1, "applying the validated editor position starts exactly one new root search");
     assert.notEqual(afterApply.go.at(-1).fen, "", "applied editor position enters the regular analysis path");
     assert.ok(beforeApply.go.length > 0, "the original position had an active local search before opening editor");
     await context.close();
   }
 
-  console.log("Browser E2E passed: coherent 2/4/6/8/10/12 stages, five ranked candidates for both sides, white-perspective scores, DOM-verified arrow metrics, exact post-move forecasts, equal-depth retention, frozen final result, and editor isolation/apply.");
+  console.log("Browser E2E passed: coherent 3/6/9/12/15 stages, five ranked candidates for both sides, white-perspective scores, DOM-verified arrow metrics, exact post-move forecasts, equal-depth retention, frozen final result, and editor isolation/apply.");
   console.log("Screenshots: " + screenshots);
 } finally {
   await browser.close();

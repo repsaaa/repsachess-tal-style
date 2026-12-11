@@ -1,5 +1,6 @@
 import { chromium, _electron } from "playwright";
 import { preview } from "vite";
+import { ANALYSIS_DEPTH_BOUNDARIES, ANALYSIS_TARGET_DEPTH } from "../src/analysisConfig.js";
 
 const electronMode = process.argv.includes("--electron");
 const pagesMode = process.argv.includes("--pages");
@@ -16,7 +17,7 @@ const failedRequests = [];
 
 const workerProbe = () => {
   const NativeWorker = window.Worker;
-  window.__repsachessBench = { options: {}, go: [], workers: 0 };
+  window.__repsachessBench = { options: {}, optionHistory: [], go: [], workers: 0 };
   window.Worker = new Proxy(NativeWorker, {
     construct(Target, args) {
       const worker = Reflect.construct(Target, args, Target);
@@ -27,8 +28,15 @@ const workerProbe = () => {
         worker.postMessage = (message, ...rest) => {
           if (typeof message === "string") {
             const option = message.match(/^setoption name (Threads|Hash|Skill Level|UCI_LimitStrength|UCI_ShowWDL|MultiPV) value (.+)$/);
-            if (option) window.__repsachessBench.options[option[1]] = option[2];
-            if (message.startsWith("go depth ")) window.__repsachessBench.go.push(message);
+            if (option) {
+              window.__repsachessBench.options[option[1]] = option[2];
+              window.__repsachessBench.optionHistory.push([option[1], option[2]]);
+            }
+            if (message.startsWith("go depth ")) window.__repsachessBench.go.push({
+              command: message,
+              depth: Number(message.match(/^go depth (\d+)/)?.[1] || 0),
+              multipv: Number(window.__repsachessBench.options.MultiPV || 1)
+            });
           }
           return post(message, ...rest);
         };
@@ -99,7 +107,7 @@ try {
   async function measureStartup(label) {
     const requestStart = wasmRequests.length;
     const firstFiveMeasurement = page.waitForFunction(() =>
-      performance.getEntriesByName("repsachess:first-visible-five-recommendations").length > 0,
+      performance.getEntriesByName("repsachess:first-visible-recommendations-depth-3").length > 0,
     null, { timeout: waitMs }).then(() => page.evaluate(() => {
       const mark = (name) => performance.getEntriesByName("repsachess:" + name).at(0)?.startTime ?? null;
       const recommendations = [...document.querySelectorAll(".recommendation-item[data-rank]")].map((element) => ({
@@ -107,12 +115,13 @@ try {
         uci: element.getAttribute("data-uci")
       }));
       return {
-        atMs: mark("first-visible-five-recommendations"),
-        fromPageLoadMs: mark("first-visible-five-recommendations") === null
-          ? null : Math.round(mark("first-visible-five-recommendations")),
+        depth: 3,
+        atMs: mark("first-visible-recommendations-depth-3"),
+        fromPageLoadMs: mark("first-visible-recommendations-depth-3") === null
+          ? null : Math.round(mark("first-visible-recommendations-depth-3")),
         searchStartMs: mark("search-start"),
-        fromSearchMs: mark("first-visible-five-recommendations") === null || mark("search-start") === null
-          ? null : Math.round(mark("first-visible-five-recommendations") - mark("search-start")),
+        fromSearchMs: mark("first-visible-recommendations-depth-3") === null || mark("search-start") === null
+          ? null : Math.round(mark("first-visible-recommendations-depth-3") - mark("search-start")),
         recommendationCount: recommendations.length,
         recommendations
       };
@@ -123,7 +132,7 @@ try {
     const firstFive = await firstFiveMeasurement;
     const didComplete = await resultObserved;
 
-    const report = await page.evaluate(() => {
+    const report = await page.evaluate((targetDepth) => {
       const mark = (name) => performance.getEntriesByName("repsachess:" + name).at(0)?.startTime ?? null;
       const wasm = performance.getEntriesByType("resource")
         .filter((entry) => entry.name.endsWith("stockfish-19-single.wasm"))
@@ -146,12 +155,21 @@ try {
           ? null : Math.round(mark("first-complete-snapshot")),
         firstCompleteSnapshotFromSearchMs: mark("first-complete-snapshot") === null || mark("search-start") === null
           ? null : Math.round(mark("first-complete-snapshot") - mark("search-start")),
+        targetDepth,
         analysisCompleteMs: mark("analysis-complete"),
         finalResultFromPageLoadMs: mark("analysis-complete") === null ? null : Math.round(mark("analysis-complete")),
         finalResultFromSearchMs: mark("analysis-complete") === null || mark("search-start") === null ? null : Math.round(mark("analysis-complete") - mark("search-start")),
         resultSource: document.querySelector('.recommendation-item[data-rank="1"] .recommendation-eval')?.textContent || "",
         wasm,
         workerOptions: window.__repsachessBench?.options || null,
+        firstWorkerOptions: (() => {
+          const history = window.__repsachessBench?.optionHistory || [];
+          const first = {};
+          for (const [name, value] of history) if (!(name in first)) first[name] = value;
+          return first;
+        })(),
+        rootStageDepths: [...new Set((window.__repsachessBench?.go || [])
+          .filter((job) => job.multipv === 5).map((job) => job.depth))],
         go: window.__repsachessBench?.go || null,
         status: document.querySelector("#eval-state")?.textContent || "",
         best: document.querySelector('.recommendation-item[data-rank="1"] .recommendation-move')?.textContent || "",
@@ -163,12 +181,12 @@ try {
         recommendationCount: document.querySelectorAll(".recommendation-item[data-rank]").length,
         rankArrowCount: document.querySelectorAll(".move-arrow.arrow-rank-1, .move-arrow.arrow-rank-2, .move-arrow.arrow-rank-3, .move-arrow.arrow-rank-4, .move-arrow.arrow-rank-5").length
       };
-    });
+    }, ANALYSIS_TARGET_DEPTH);
     return {
       run: label,
       firstFiveRecommendationsWithin3s: firstFive?.fromSearchMs !== null && firstFive?.fromSearchMs <= 3000,
       firstFive,
-      finalDepth12Reached: report.finalDepth12FromSearchMs !== null,
+      finalTargetDepthReached: didComplete && report.recommendations.some((item) => item.text.includes("глубина " + ANALYSIS_TARGET_DEPTH)),
       resultObserved: didComplete,
       wasmRequests: wasmRequests.slice(requestStart),
       pageErrors: pageErrors.slice(),

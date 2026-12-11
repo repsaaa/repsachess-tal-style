@@ -1,5 +1,6 @@
 import { Chess } from "chess.js";
 import { getTerminalPositionOutcome, isOrderedMultiPvPrefix } from "./core.js";
+import { ANALYSIS_LIMIT_STRENGTH, ANALYSIS_SHOW_WDL, ANALYSIS_SKILL_LEVEL } from "./analysisConfig.js";
 
 export function parseInfoLine(line) {
   if (!line.startsWith("info ")) return null;
@@ -181,9 +182,9 @@ export class UciEngine {
       this.setOption("Hash", maxHash ? Math.min(hashMb, maxHash) : hashMb);
       const maxThreads = this.options.get("Threads")?.max;
       this.setOption("Threads", maxThreads ? Math.min(threads, maxThreads) : 1);
-      this.setOption("UCI_ShowWDL", "true");
-      this.setOption("UCI_LimitStrength", "false");
-      this.setOption("Skill Level", 20);
+      this.setOption("UCI_ShowWDL", String(ANALYSIS_SHOW_WDL));
+      this.setOption("UCI_LimitStrength", String(ANALYSIS_LIMIT_STRENGTH));
+      this.setOption("Skill Level", ANALYSIS_SKILL_LEVEL);
       this.worker.postMessage("isready");
       return;
     }

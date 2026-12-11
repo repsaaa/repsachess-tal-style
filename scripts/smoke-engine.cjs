@@ -3,8 +3,9 @@ const path = require("node:path");
 const stockfishFactory = require("stockfish");
 const { performance } = require("node:perf_hooks");
 
-const MULTIPV = 5;
-const TARGET_DEPTH = 12;
+async function main() {
+const { ANALYSIS_TARGET_DEPTH: TARGET_DEPTH, ANALYSIS_RECOMMENDATION_COUNT: MULTIPV,
+  ANALYSIS_SKILL_LEVEL, ANALYSIS_LIMIT_STRENGTH, ANALYSIS_SHOW_WDL } = await import("../src/analysisConfig.js");
 const enginePath = stockfishFactory.findEngine("single");
 if (!enginePath) throw new Error("Stockfish 19 Full single-threaded engine was not found.");
 
@@ -23,6 +24,7 @@ const startedAt = performance.now();
 let searchStartedAt = 0;
 let uciReadyAt = 0;
 let earlyDepth = null;
+let firstDepth3 = null;
 const earlyGenerationsByDepth = new Map();
 let blackSearchStartedAt = 0;
 let blackDepth = null;
@@ -90,8 +92,8 @@ function processLine(line) {
       return finish(new Error("Stockfish Full did not advertise Skill Level and UCI_LimitStrength options."));
     }
     stage = "ready-multipv";
-    send("setoption name Threads value 1", "setoption name Hash value 128", "setoption name Skill Level value 20",
-      "setoption name UCI_LimitStrength value false", "setoption name UCI_ShowWDL value true",
+    send("setoption name Threads value 1", "setoption name Hash value 128", "setoption name Skill Level value " + ANALYSIS_SKILL_LEVEL,
+      "setoption name UCI_LimitStrength value " + ANALYSIS_LIMIT_STRENGTH, "setoption name UCI_ShowWDL value " + ANALYSIS_SHOW_WDL,
       "setoption name MultiPV value " + MULTIPV, "isready");
     return;
   }
@@ -143,6 +145,11 @@ function processLine(line) {
     const uci = line.match(/\bpv\s+([a-h][1-8][a-h][1-8][qrbn]?)/)?.[1] || "";
     const hasWdl = /\bwdl\s+\d+\s+\d+\s+\d+/.test(line);
     recordMultiPvLine(groups, MULTIPV, depth, multipv, uci, hasWdl, Math.round(performance.now() - searchStart));
+    if (!black && depth === 3) {
+      const generation = [...(groups.get(depth) || [])].reverse().find((candidate) => candidate.size === MULTIPV &&
+        [...candidate.values()].every((entry) => entry.hasWdl));
+      if (generation && !firstDepth3) firstDepth3 = { depth, elapsedMs: generation.elapsedMs };
+    }
     return;
   }
   if (line.startsWith("info depth") && stage === "root" && /\bpv\s+a1b1(?:\s|$)/.test(line)) {
@@ -162,20 +169,20 @@ function processLine(line) {
   if (stage === "multipv") {
     const generation = matchingFullGeneration(earlyGenerationsByDepth, TARGET_DEPTH, MULTIPV, bestmove);
     if (!generation) {
-      return finish(new Error("Stockfish Full did not complete all five same-depth MultiPV lines at depth twelve with WDL."));
+      return finish(new Error("Stockfish Full did not complete all five same-depth MultiPV lines at target depth " + TARGET_DEPTH + " with WDL."));
     }
     earlyDepth = { depth: TARGET_DEPTH, elapsedMs: generation.elapsedMs };
     whiteBestMove = bestmove;
     stage = "ready-child";
     send("setoption name MultiPV value 1", "isready");
   } else if (stage === "child") {
-    if (!childDepth || !childSawWdl || bestmove === "(none)") return finish(new Error("Stockfish Full did not return a real depth-twelve child-position evaluation with WDL."));
+    if (!childDepth || !childSawWdl || bestmove === "(none)") return finish(new Error("Stockfish Full did not return a real target-depth child-position evaluation with WDL."));
     stage = "ready-black";
     send("setoption name MultiPV value " + MULTIPV, "isready");
   } else if (stage === "black") {
     const generation = matchingFullGeneration(blackGenerationsByDepth, TARGET_DEPTH, MULTIPV, bestmove);
     if (!generation) {
-      return finish(new Error("Stockfish Full did not complete five coherent black-to-move lines at depth twelve with WDL."));
+      return finish(new Error("Stockfish Full did not complete five coherent black-to-move lines at target depth " + TARGET_DEPTH + " with WDL."));
     }
     blackDepth = { depth: TARGET_DEPTH, elapsedMs: generation.elapsedMs };
     stage = "ready-restricted";
@@ -194,7 +201,11 @@ function processLine(line) {
     send("isready");
   } else if (stage === "terminal-stalemate") {
     if (bestmove !== "(none)") return finish(new Error("Full engine did not report no move for the stalemate test position."));
-    console.log("Stockfish 19 Full process smoke passed (Threads=1, Hash=128 MB, Skill Level=20, UCI_LimitStrength=false, UCI_ShowWDL=true, MultiPV=5, white/black depth-12 snapshots, restricted root moves).");
+    if (!firstDepth3) return finish(new Error("Stockfish Full did not emit a complete depth-3 MultiPV snapshot."));
+    console.log("Stockfish 19 Full process smoke passed (Threads=1, Hash=128 MB, Skill Level=" + ANALYSIS_SKILL_LEVEL +
+      ", UCI_LimitStrength=" + ANALYSIS_LIMIT_STRENGTH + ", UCI_ShowWDL=" + ANALYSIS_SHOW_WDL + ", MultiPV=" + MULTIPV +
+      ", target=" + TARGET_DEPTH + " ply, white/black snapshots, restricted root moves).");
+    console.log("Actual Full-process white PV 1–5 first complete snapshot at depth " + firstDepth3.depth + " in " + firstDepth3.elapsedMs + " ms after search start; final target depth " + earlyDepth.depth + " in " + earlyDepth.elapsedMs + " ms.");
     console.log("UCI ready in " + Math.round(uciReadyAt - startedAt) + " ms; actual Full-process white PV 1–5 at depth " + earlyDepth.depth +
       " in " + earlyDepth.elapsedMs + " ms after search start, " +
       Math.round(uciReadyAt - startedAt + earlyDepth.elapsedMs) + " ms from process launch (real engine process/WebAssembly timing; not app UI timing).");
@@ -206,3 +217,6 @@ function processLine(line) {
 }
 
 send("uci");
+}
+
+main().catch((error) => { console.error(error); process.exitCode = 1; });

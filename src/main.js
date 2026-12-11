@@ -15,8 +15,9 @@ import {
 } from "./core.js";
 import { UciEngine } from "./uciEngine.js";
 import { AnalysisController, retainStrongerSnapshot } from "./analysisController.js";
-import { ProgressiveAnalysisRunner, ANALYSIS_DEPTH_BOUNDARIES } from "./depthAnalysisRunner.js";
-import { ANALYSIS_TARGET_DEPTH, ANALYSIS_RECOMMENDATION_COUNT, createAnalysisConfig } from "./analysisConfig.js";
+import { ProgressiveAnalysisRunner } from "./depthAnalysisRunner.js";
+import { ANALYSIS_ENGINE_PROFILE, ANALYSIS_DEPTH_BOUNDARIES, ANALYSIS_TARGET_DEPTH, ANALYSIS_RECOMMENDATION_COUNT, createAnalysisConfig } from "./analysisConfig.js";
+import { arrowSegment, arrowsInRenderOrder } from "./arrowGeometry.js";
 import { analysisWaitState, shouldApplyEngineReadyProgress } from "./analysisStatus.js";
 import { activatePwaUpdate, androidVersionFromUserAgent, inspectAndroidApkUpdate, inspectPwaUpdate } from "./pwaUpdates.js";
 import { eraseEditorPiece, moveEditorPiece, placeEditorPiece, rememberEditorChange, restoreEditorHistory, setEditorTurn } from "./editor.js";
@@ -207,7 +208,7 @@ function publishFinalResult(reason = "target-reached") {
 }
 
 function currentAnalysisConfig() {
-  return { ...createAnalysisConfig("full"), engine: engine.profile };
+  return { ...createAnalysisConfig(ANALYSIS_ENGINE_PROFILE), engine: engine.profile };
 }
 
 function toggleAnalysisPause() {
@@ -283,42 +284,20 @@ function evaluationBarHasWdl(candidate, turn) {
   return evaluationBarFill(candidate, turn) !== null;
 }
 
-function arrowPoints(uci) {
-  if (!uci || uci.length < 4) return null;
-  const file = (square) => square.charCodeAt(0) - 97;
-  const rank = (square) => Number(square[1]) - 1;
-  const x1 = file(uci.slice(0, 2));
-  const y1 = rank(uci.slice(0, 2));
-  const x2 = file(uci.slice(2, 4));
-  const y2 = rank(uci.slice(2, 4));
-  return state.flipped
-    ? { x1: 7 - x1 + 0.5, y1: y1 + 0.5, x2: 7 - x2 + 0.5, y2: y2 + 0.5 }
-    : { x1: x1 + 0.5, y1: 7 - y1 + 0.5, x2: x2 + 0.5, y2: 7 - y2 + 0.5 };
-}
-
 function arrowSvgContent() {
   const result = displayResult();
   const arrows = [];
   const candidates = result?.rankedCandidates || [];
   const add = (candidate) => {
-    const point = arrowPoints(candidate?.uci);
+    const point = arrowSegment(candidate?.uci, state.flipped, 0.16, 0.20, candidate?.arrowLaneOffset);
     if (!point) return;
-    const dx = point.x2 - point.x1;
-    const dy = point.y2 - point.y1;
-    const length = Math.hypot(dx, dy) || 1;
-    const offset = (3 - candidate.recommendationRank) * 0.045;
-    const ox = (-dy / length) * offset;
-    const oy = (dx / length) * offset;
-    const trimStart = 0.16;
-    const trimEnd = 0.20;
     arrows.push(
-      '<line class="move-arrow arrow-rank-' + candidate.recommendationRank + '" x1="' + (point.x1 + dx / length * trimStart + ox) +
-      '" y1="' + (point.y1 + dy / length * trimStart + oy) +
-      '" x2="' + (point.x2 - dx / length * trimEnd + ox) +
-      '" y2="' + (point.y2 - dy / length * trimEnd + oy) + '" data-uci="' + escapeHtml(candidate.uci) + '" marker-end="url(#rank-marker-' + candidate.recommendationRank + ')" />'
+      '<line class="move-arrow arrow-rank-' + candidate.recommendationRank + '" x1="' + point.x1 +
+      '" y1="' + point.y1 + '" x2="' + point.x2 +
+      '" y2="' + point.y2 + '" data-uci="' + escapeHtml(candidate.uci) + '" marker-end="url(#rank-marker-' + candidate.recommendationRank + ')" />'
     );
   };
-  for (const candidate of candidates.slice().sort((a, b) => b.recommendationRank - a.recommendationRank)) add(candidate);
+  for (const candidate of arrowsInRenderOrder(candidates)) add(candidate);
   return '<defs>' + Array.from({ length: ANALYSIS_RECOMMENDATION_COUNT }, (_, index) => {
     const rank = index + 1;
     return '<marker id="rank-marker-' + rank + '" markerWidth="0.18" markerHeight="0.18" refX="0.13" refY="0.09" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L0.18,0.09 L0,0.18 z" fill="var(--rank-' + rank + ')"/></marker>';
@@ -586,6 +565,7 @@ function renderEngineViews() {
   }));
   if (state.modal !== "editor" && recommendationDomMatchesResult({ result, positionId, expectedCount: expectedRecommendationCount, cards, arrows })) {
     markStartupOnce("first-visible-five-recommendations");
+    if (result.objectiveDepth === ANALYSIS_DEPTH_BOUNDARIES[0]) markStartupOnce("first-visible-recommendations-depth-3");
   }
 }
 
@@ -643,7 +623,7 @@ function settingsMarkup() {
     '<div class="modal-heading"><div><p class="eyebrow">ДВИЖОК</p><h2 id="settings-title">Настройки анализа</h2></div>' +
     '<button class="icon-button" data-action="close-modal" aria-label="Закрыть">×</button></div>' +
     '<div class="setting-row"><div><strong>Stockfish 19 Full</strong><span>Пять вариантов · глубина до ' + ANALYSIS_TARGET_DEPTH + ' ply · MultiPV ' + ANALYSIS_RECOMMENDATION_COUNT + '</span></div></div>' +
-    '<p class="field-hint">Рекомендации публикуются согласованными наборами на глубинах 2, 4, 6, 8, 10 и 12 ply. Оценки карточек рассчитаны Stockfish после каждого хода.</p>' +
+    '<p class="field-hint">Рекомендации публикуются согласованными наборами на глубинах 3, 6, 9, 12 и 15 ply. Оценки карточек рассчитаны Stockfish после каждого хода.</p>' +
     '<div class="tool-section"><h3>Стрелки рекомендаций</h3><span class="field-hint">Пять рангов цветом совпадают с карточками. Синяя линия сильнейшая в текущем итоговом ранжировании.</span></div>' +
     '<button class="primary-button full-width" data-action="close-modal">Готово</button></section></div>';
 }

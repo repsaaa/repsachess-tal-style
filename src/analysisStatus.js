@@ -1,6 +1,8 @@
+import { ANALYSIS_TARGET_DEPTH } from "./analysisConfig.js";
+
 /** Describe whether the analysis UI should wait, show a result, or show a stopped state. */
 export function analysisWaitState({ result = null, engineStatus = "", analysisPaused = false,
-  backgroundPaused = false, targetDepth = 12 } = {}) {
+  backgroundPaused = false, targetDepth = ANALYSIS_TARGET_DEPTH } = {}) {
   const status = String(engineStatus || "").trim();
   if (analysisPaused || backgroundPaused) return { kind: "stopped", text: status ||
     (backgroundPaused ? "Анализ приостановлен в фоне" : "Остановлено") };

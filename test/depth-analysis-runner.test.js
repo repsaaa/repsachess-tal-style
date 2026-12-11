@@ -35,11 +35,11 @@ class FakeEngine {
   complete(index, lines, detail) { this.calls[index].complete(lines, detail); }
 }
 
-test("shared analysis identity uses depth 12, five recommendations, and six boundaries", () => {
-  assert.equal(ANALYSIS_TARGET_DEPTH, 12);
+test("shared analysis identity uses depth 15, five recommendations, and five boundaries", () => {
+  assert.equal(ANALYSIS_TARGET_DEPTH, 15);
   assert.equal(ANALYSIS_RECOMMENDATION_COUNT, 5);
-  assert.deepEqual(ANALYSIS_DEPTH_BOUNDARIES, [2, 4, 6, 8, 10, 12]);
-  assert.deepEqual(createAnalysisConfig(), { engineProfile: "full", targetDepth: 12, recommendationCount: 5,
+  assert.deepEqual(ANALYSIS_DEPTH_BOUNDARIES, [3, 6, 9, 12, 15]);
+  assert.deepEqual(createAnalysisConfig(), { engineProfile: "full", targetDepth: 15, recommendationCount: 5,
     skillLevel: 20, limitStrength: false, showWdl: true });
 });
 
@@ -93,7 +93,7 @@ test("positions with one to four legal moves request only their existing MultiPV
   }
 });
 
-test("root stages run at 2,4,6,8,10,12 and child searches cover every candidate serially", () => {
+test("root stages run at 3,6,9,12,15 and child searches cover every candidate serially", () => {
   const engine = new FakeEngine();
   const stages = [];
   let final;
@@ -110,9 +110,9 @@ test("root stages run at 2,4,6,8,10,12 and child searches cover every candidate 
       engine.complete(call++, [childLine(request.fen, depth, -100 + UCIS.indexOf(uci) * 10)]);
     }
   }
-  assert.equal(engine.calls.length, 36);
-  assert.deepEqual(stages.map((stage) => stage.depth), [2, 4, 6, 8, 10, 12]);
-  assert.equal(final.depth, 12);
+  assert.equal(engine.calls.length, 30);
+  assert.deepEqual(stages.map((stage) => stage.depth), [3, 6, 9, 12, 15]);
+  assert.equal(final.depth, 15);
   assert.equal(final.snapshot.rankingComplete, true);
   assert.equal(final.snapshot.rankingComparable, true);
   assert.equal(final.snapshot.rankingCount, 5);

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { analysisWaitState, missingBestEvaluationText, shouldApplyEngineReadyProgress } from "../src/analysisStatus.js";
+import { ANALYSIS_TARGET_DEPTH } from "../src/analysisConfig.js";
 
 test("terminal errors and final incomplete results are reported as stopped, never as running", () => {
   for (const engineStatus of [
@@ -72,8 +73,9 @@ test("completed result has no pending best-evaluation placeholder", () => {
 });
 
 test("partial results report the configured depth target", () => {
-  assert.match(analysisWaitState({ result: { partial: true, reason: "incomplete-multipv" } }).text, /12 ply/);
-  assert.match(analysisWaitState({ result: { partial: true, reason: "depth-limit" } }).text, /12 ply/);
+  const targetDepth = new RegExp(ANALYSIS_TARGET_DEPTH + " ply");
+  assert.match(analysisWaitState({ result: { partial: true, reason: "incomplete-multipv" } }).text, targetDepth);
+  assert.match(analysisWaitState({ result: { partial: true, reason: "depth-limit" } }).text, targetDepth);
 });
 
 test("late Stockfish ready progress only updates the untouched startup state", () => {
