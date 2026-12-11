@@ -226,14 +226,14 @@ try {
     assert.equal(await page.locator(".move-arrow.arrow-rank-1").getAttribute("data-uci"), oldArrow,
       "partial PV1 info cannot replace the last complete stage");
     for (const depth of ANALYSIS_DEPTH_BOUNDARIES.slice(1)) await completeStage(page, depth);
-    assert.match(await page.locator('.recommendation-item[data-rank="1"] .recommendation-eval').innerText(), /глубина 15/);
+    assert.match(await page.locator('.recommendation-item[data-rank="1"] .recommendation-eval').innerText(), /глубина 12/);
     const frozenMove = await page.locator(".move-arrow.arrow-rank-1").getAttribute("data-uci");
     const frozenEval = await page.locator("#eval-value").innerText();
     assert.equal((await workerInfo(page)).go.at(-1).depth, ANALYSIS_TARGET_DEPTH, "no search is scheduled beyond target depth");
     const finalSearchCount = (await workerInfo(page)).go.length;
     const rootStages = (await workerInfo(page)).go.filter((job) => job.fen === start.go[0].fen && job.multipv === 5).map((job) => job.depth);
     assert.deepEqual(rootStages, ANALYSIS_DEPTH_BOUNDARIES, "all root stages use the configured depth boundaries");
-    assert.equal(finalSearchCount, 30, "five candidates across five stages require exactly five roots plus twenty-five child checks");
+    assert.equal(finalSearchCount, 24, "five candidates across four stages require exactly four roots plus twenty child checks");
     await page.evaluate(() => window.__fakeStockfish.workers.at(-1).emit("info depth 30 multipv 1 score cp 999 pv d2d4"));
     assert.equal((await workerInfo(page)).go.length, finalSearchCount, "a frozen target-depth analysis issues no more searches");
     assert.equal(await page.locator(".move-arrow.arrow-rank-1").getAttribute("data-uci"), frozenMove);
@@ -433,7 +433,7 @@ try {
     await context.close();
   }
 
-  console.log("Browser E2E passed: coherent 3/6/9/12/15 stages, five ranked candidates for both sides, white-perspective scores, DOM-verified arrow metrics, exact post-move forecasts, equal-depth retention, frozen final result, and editor isolation/apply.");
+  console.log("Browser E2E passed: coherent 3/6/9/12 stages, five ranked candidates for both sides, white-perspective scores, DOM-verified arrow metrics, exact post-move forecasts, equal-depth retention, frozen final result, and editor isolation/apply.");
   console.log("Screenshots: " + screenshots);
 } finally {
   await browser.close();

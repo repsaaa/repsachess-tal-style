@@ -623,7 +623,7 @@ function settingsMarkup() {
     '<div class="modal-heading"><div><p class="eyebrow">ДВИЖОК</p><h2 id="settings-title">Настройки анализа</h2></div>' +
     '<button class="icon-button" data-action="close-modal" aria-label="Закрыть">×</button></div>' +
     '<div class="setting-row"><div><strong>Stockfish 19 Full</strong><span>Пять вариантов · глубина до ' + ANALYSIS_TARGET_DEPTH + ' ply · MultiPV ' + ANALYSIS_RECOMMENDATION_COUNT + '</span></div></div>' +
-    '<p class="field-hint">Рекомендации публикуются согласованными наборами на глубинах 3, 6, 9, 12 и 15 ply. Оценки карточек рассчитаны Stockfish после каждого хода.</p>' +
+    '<p class="field-hint">Рекомендации публикуются согласованными наборами на глубинах 3, 6, 9 и 12 ply. Оценки карточек рассчитаны Stockfish после каждого хода.</p>' +
     '<div class="tool-section"><h3>Стрелки рекомендаций</h3><span class="field-hint">Пять рангов цветом совпадают с карточками. Синяя линия сильнейшая в текущем итоговом ранжировании.</span></div>' +
     '<button class="primary-button full-width" data-action="close-modal">Готово</button></section></div>';
 }
