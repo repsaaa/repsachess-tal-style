@@ -553,7 +553,8 @@ function renderEngineViews() {
   attachHandlers();
   let positionId = null;
   try { positionId = canonicalPositionId(currentFen()); } catch { /* Invalid/editor positions have no published main-board set. */ }
-  const expectedRecommendationCount = Math.min(ANALYSIS_RECOMMENDATION_COUNT, legalMoveCount(currentFen()));
+  const expectedRecommendationCount = Math.min(ANALYSIS_RECOMMENDATION_COUNT, legalMoveCount(currentFen()),
+    Number(result?.rankedCandidates?.length) || 0);
   const cardElements = [...rootElement.querySelectorAll("#recommendations-slot .recommendation-item[data-rank]")];
   const arrowElements = [...rootElement.querySelectorAll(".board-grid:not(.editor-board) .arrow-overlay .move-arrow[class*='arrow-rank-']")];
   const cards = cardElements.map((element) => ({
@@ -565,8 +566,8 @@ function renderEngineViews() {
     rank: [...element.classList].map((name) => name.match(/^arrow-rank-(\d+)$/)?.[1]).find(Boolean),
     uci: element.dataset.uci
   }));
-  if (state.modal !== "editor" && recommendationDomMatchesResult({ result, positionId, expectedCount: expectedRecommendationCount, cards, arrows })) {
-    markStartupOnce("first-visible-five-recommendations");
+  if (state.modal !== "editor" && expectedRecommendationCount > 0 && recommendationDomMatchesResult({ result, positionId, expectedCount: expectedRecommendationCount, cards, arrows })) {
+    markStartupOnce("first-visible-filtered-recommendations");
     if (result.objectiveDepth === ANALYSIS_DEPTH_BOUNDARIES[0]) markStartupOnce("first-visible-recommendations-depth-3");
   }
 }

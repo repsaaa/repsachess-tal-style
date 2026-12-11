@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Chess } from "chess.js";
-import { ProgressiveAnalysisRunner, ANALYSIS_DEPTH_BOUNDARIES, compareRootMoverScores, rankEvaluatedCandidates, rootMoverScoreFromChild } from "../src/depthAnalysisRunner.js";
+import { ProgressiveAnalysisRunner, ANALYSIS_DEPTH_BOUNDARIES, compareRootMoverScores, filterCandidatesByEvaluationLoss, rankEvaluatedCandidates, rootMoverScoreFromChild } from "../src/depthAnalysisRunner.js";
 import { ANALYSIS_RECOMMENDATION_COUNT, ANALYSIS_TARGET_DEPTH, createAnalysisConfig } from "../src/analysisConfig.js";
 import { START_FEN, positionAfterUci } from "../src/core.js";
 
@@ -73,6 +73,67 @@ test("ranking converts child scores once for both root sides while cards keep th
   assert.deepEqual(black.rankedCandidates.map((candidate) => candidate.uci), ["d7d5", "e7e5"]);
   assert.equal(black.rankedCandidates[0].afterMoveEvaluation.line.cp, 10, "the black card retains its positive White-perspective score");
   assert.equal(black.rankedCandidates[0].comparisonScore.cp, -10, "Black is ranked from its own perspective without altering the card score");
+});
+
+function scoredCandidatesFromWhiteCp(whiteScores, moverColor) {
+  return whiteScores.map((whiteCp, index) => {
+    const childCp = moverColor === "w" ? -whiteCp : whiteCp;
+    return { multipv: index + 1, uci: UCIS[index], pv: UCIS[index], depth: 12,
+      afterMoveEvaluation: { depth: 12, moverColor, line: { cp: childCp, mate: null, wdl: [500, 300, 200], bound: null } } };
+  });
+}
+
+test("50 cp filter uses real post-move White-perspective scores for both movers and inclusive boundaries", () => {
+  for (const moverColor of ["w", "b"]) {
+    const scores = moverColor === "w" ? [40, 35, -9, -10, -11] : [-40, -35, 9, 10, 11];
+    const ranked = rankEvaluatedCandidates(scoredCandidatesFromWhiteCp(scores, moverColor)).rankedCandidates;
+    const safe = filterCandidatesByEvaluationLoss(ranked, moverColor);
+    assert.deepEqual(safe.map((candidate) => candidate.uci), UCIS.slice(0, 4),
+      `${moverColor === "w" ? "White" : "Black"} retains losses 0, 5, 49 and 50 cp, but excludes 51 cp`);
+    assert.deepEqual(safe.map((candidate) => candidate.recommendationRank), [1, 2, 3, 4]);
+  }
+});
+
+test("50 cp filter rejects 0.51 and keeps only the best when it is the sole qualifying move", () => {
+  const ranked = rankEvaluatedCandidates(scoredCandidatesFromWhiteCp([100, 49, 48, 47, 45], "w")).rankedCandidates;
+  const safe = filterCandidatesByEvaluationLoss(ranked, "w");
+  assert.deepEqual(safe.map((candidate) => candidate.uci), ["e2e4"],
+    "the real best post-move evaluation is always retained even when every other line loses more than 50 cp");
+  assert.equal(filterCandidatesByEvaluationLoss(ranked.slice(0, 1), "w").length, 1);
+});
+
+test("mate candidates are filtered categorically without converting mate distance to centipawns", () => {
+  const rows = [
+    { multipv: 1, uci: "e2e4", afterMoveEvaluation: { depth: 12, moverColor: "w", line: { cp: null, mate: -3, wdl: [1000, 0, 0] } } },
+    { multipv: 2, uci: "d2d4", afterMoveEvaluation: { depth: 12, moverColor: "w", line: { cp: null, mate: -3, wdl: [1000, 0, 0] } } },
+    { multipv: 3, uci: "g1f3", afterMoveEvaluation: { depth: 12, moverColor: "w", line: { cp: null, mate: -5, wdl: [1000, 0, 0] } } },
+    { multipv: 4, uci: "c2c4", afterMoveEvaluation: { depth: 12, moverColor: "w", line: { cp: 900, mate: null, wdl: [1000, 0, 0] } } }
+  ];
+  const ranked = rankEvaluatedCandidates(rows).rankedCandidates;
+  const safe = filterCandidatesByEvaluationLoss(ranked, "w");
+  assert.deepEqual(safe.map((candidate) => candidate.uci), ["e2e4", "d2d4"],
+    "an equal forced mate remains comparable; a slower mate and a mixed cp result do not receive invented cp losses");
+  assert.equal(safe[0].afterMoveEvaluation.line.cp, null);
+  assert.equal(safe[0].comparisonScore.cp, null);
+});
+
+test("runner publishes only threshold-qualified cards and its top three arrows share the same candidates", () => {
+  const engine = new FakeEngine();
+  let final;
+  const runner = new ProgressiveAnalysisRunner({ engine, onFinal: (value) => { final = value; } });
+  runner.start({ fen: START, depths: [3] });
+  engine.complete(0, rootLines(3));
+  const whiteScores = [40, 35, -9, -10, -11];
+  for (let index = 0; index < UCIS.length; index += 1) {
+    const request = engine.calls[index + 1].job;
+    engine.complete(index + 1, [childLine(request.fen, 3, -whiteScores[index])]);
+  }
+  assert.equal(final.complete, true, "all five engine candidates can be fully evaluated even when only four pass the threshold");
+  assert.deepEqual(final.snapshot.rankedCandidates.map((candidate) => candidate.uci), UCIS.slice(0, 4));
+  assert.deepEqual(final.snapshot.rankedCandidates.slice(0, 3).map((candidate) => candidate.uci), UCIS.slice(0, 3),
+    "the first three eligible panel candidates are the only arrow candidates");
+  assert.equal(final.snapshot.rankingPoolSize, 5);
+  assert.equal(final.snapshot.rankingCount, 4);
 });
 
 test("positions with one to four legal moves request only their existing MultiPV candidates", () => {

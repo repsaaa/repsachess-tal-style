@@ -11,6 +11,7 @@ import {
 
 export { ANALYSIS_DEPTH_BOUNDARIES } from "./analysisConfig.js";
 export const ANALYSIS_SEQUENCE_TIMEOUT_MS = 10 * 60 * 1000;
+export const MAX_RECOMMENDATION_LOSS_CP = 50;
 const ENGINE_VERSION = "Stockfish 19 Full";
 
 function identity(line) {
@@ -113,6 +114,47 @@ export function rankEvaluatedCandidates(candidates) {
     recommendationRank: index + 1
   }));
   return { rankedCandidates: rankedRecommendations, comparable: true };
+}
+
+/** Keep the best post-move Stockfish result, then only candidates that are
+ * within 50 cp of it at the same completed root/child depth. Child cp values
+ * are normalized once to White's perspective before applying the mover-aware
+ * loss formula. Mate and terminal outcomes stay categorical; they are never
+ * converted into synthetic centipawns. */
+export function filterCandidatesByEvaluationLoss(candidates, moverColor, maxLossCp = MAX_RECOMMENDATION_LOSS_CP) {
+  const ranked = Array.isArray(candidates) ? candidates : [];
+  if (!ranked.length) return [];
+  // The checked post-move Stockfish ranking defines the best displayed result.
+  const best = ranked[0];
+  const bestScore = best?.comparisonScore;
+  const bestEvaluation = best?.afterMoveEvaluation;
+  const bestDepth = Number(bestEvaluation?.depth ?? best?.depth);
+  const limit = Number(maxLossCp);
+  if (!bestScore || bestScore.bound != null || !Number.isFinite(bestDepth) || !Number.isFinite(limit) || limit < 0) return [best];
+
+  const eligible = [];
+  for (const candidate of ranked) {
+    if (candidate === best) { eligible.push(candidate); continue; }
+    const score = candidate?.comparisonScore;
+    const evaluation = candidate?.afterMoveEvaluation;
+    if (!score || !evaluation || Number(evaluation.depth ?? candidate.depth) !== bestDepth ||
+        (evaluation.moverColor && evaluation.moverColor !== moverColor)) continue;
+    // A bound is not an exact score and cannot establish a 50 cp margin.
+    if (score.bound != null) continue;
+    const exactCpPair = bestScore.cp != null && score.cp != null && bestScore.mate == null && score.mate == null &&
+      !bestScore.terminal && !score.terminal && bestEvaluation?.line?.bound == null && evaluation?.line?.bound == null;
+    if (exactCpPair) {
+      const bestWhiteCp = moverColor === "w" ? Number(bestScore.cp) : -Number(bestScore.cp);
+      const candidateWhiteCp = moverColor === "w" ? Number(score.cp) : -Number(score.cp);
+      const lossCp = moverColor === "w" ? bestWhiteCp - candidateWhiteCp : candidateWhiteCp - bestWhiteCp;
+      if (Number.isFinite(lossCp) && lossCp >= 0 && lossCp <= limit) eligible.push(candidate);
+      continue;
+    }
+    // Mate and terminal results have no centipawn margin. Retain only an
+    // objectively equal-or-better categorical result from Stockfish.
+    if (compareRootMoverScores(candidate, best) <= 0) eligible.push(candidate);
+  }
+  return eligible.map((candidate, index) => Object.freeze({ ...candidate, recommendationRank: index + 1 }));
 }
 
 /**
@@ -297,13 +339,20 @@ export class ProgressiveAnalysisRunner {
     const finish = () => {
       if (!this.isLive(token)) return;
       const ranked = rankEvaluatedCandidates(rootSnapshot.candidates);
+      const moverColor = new Chess(token.fen).turn();
+      const eligibleCandidates = filterCandidatesByEvaluationLoss(ranked.rankedCandidates, moverColor);
       const rankedById = new Map(ranked.rankedCandidates.map((line) => [identity(line), line]));
+      const eligibleRankById = new Map(eligibleCandidates.map((line, index) => [identity(line), index + 1]));
       const candidatesWithScores = rootSnapshot.candidates.map((line) => {
         const evaluated = rankedById.get(identity(line));
-        return Object.freeze(evaluated || line);
+        if (!evaluated) return Object.freeze(line);
+        const recommendationRank = eligibleRankById.get(identity(line));
+        if (recommendationRank != null) return Object.freeze({ ...evaluated, recommendationRank });
+        const { recommendationRank: _filteredRank, ...excluded } = evaluated;
+        return Object.freeze(excluded);
       });
       const byId = new Map(candidatesWithScores.map((line) => [identity(line), line]));
-      const rankedCandidates = ranked.rankedCandidates.map((line) => byId.get(identity(line))).filter(Boolean);
+      const rankedCandidates = eligibleCandidates.map((line) => byId.get(identity(line))).filter(Boolean);
       const { rootCandidates: _projectionRootCandidates,
         rankedCandidates: _projectionRankedCandidates, ...projectionMetadata } = projected;
       const snapshot = Object.freeze({
@@ -318,7 +367,7 @@ export class ProgressiveAnalysisRunner {
         rootCandidates: Object.freeze(candidatesWithScores),
         rankedCandidates: Object.freeze(rankedCandidates),
         rankingBasis: "post-move-stockfish",
-        rankingComplete: queue.length === rootSnapshot.candidates.length && rankedCandidates.length === rootSnapshot.candidates.length,
+        rankingComplete: queue.length === rootSnapshot.candidates.length && ranked.rankedCandidates.length === rootSnapshot.candidates.length,
         rankingComparable: ranked.comparable,
         rankingCount: rankedCandidates.length,
         rankingPoolSize: rootSnapshot.candidates.length

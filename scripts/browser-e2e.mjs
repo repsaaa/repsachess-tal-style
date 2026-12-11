@@ -187,24 +187,24 @@ try {
     assert.match(await page.locator('.recommendation-item[data-rank="1"] .recommendation-eval').innerText(), /\+1\.20.*после хода.*белая перспектива.*глубина 3/,
       "the first card shows the actual child-FEN score once in White perspective");
     assert.equal(await page.locator('.recommendation-item[data-rank="2"]').getAttribute("data-uci"), "c2c4",
-      "the next recommendation follows the same child-score ranking without a score-gap filter");
+      "the next recommendation follows the child-score ranking within the 50 cp filter");
     assert.equal(await page.locator('.recommendation-item[data-rank="3"]').getAttribute("data-uci"), "b1c3");
-    assert.equal(await page.locator(".recommendation-item[data-rank]").count(), 5, "all five checked candidates are rendered");
-    assert.match(await page.locator(".recommendation-basis").innerText(), /5 из 5 вариантов MultiPV/);
+    assert.equal(await page.locator(".recommendation-item[data-rank]").count(), 4, "only the four checked candidates within 50 cp are rendered");
+    assert.match(await page.locator(".recommendation-basis").innerText(), /4 из 5 вариантов MultiPV/);
     assert.deepEqual(await page.locator(".arrow-overlay .move-arrow").evaluateAll((els) => els.map((el) => el.getAttribute("class"))),
       ["move-arrow arrow-rank-3", "move-arrow arrow-rank-2", "move-arrow arrow-rank-1"],
       "only the top three arrows paint in rank order so blue rank 1 remains on top");
     assert.equal(await page.locator(".eval-white-fill").evaluate((el) => el.style.height), "82.2%", "the scale uses root WDL from the same root line");
-    assert.equal(await page.locator(".recommendation-line").count(), 5, "each recommendation has its own continuation");
-    assert.equal(await page.locator(".move-arrow").count(), 3, "five cards are retained while the board shows only three arrows");
+    assert.equal(await page.locator(".recommendation-line").count(), 4, "each qualifying recommendation has its own continuation");
+    assert.equal(await page.locator(".move-arrow").count(), 3, "four qualifying cards are retained while the board shows only three arrows");
     assert.equal(await page.locator(".move-arrow.arrow-rank-2").count(), 1);
-    assert.equal(await page.evaluate(() => performance.getEntriesByName("repsachess:first-visible-five-recommendations").length), 1,
-      "five visible recommendation rows are marked only after the rendered set is complete");
+    assert.equal(await page.evaluate(() => performance.getEntriesByName("repsachess:first-visible-filtered-recommendations").length), 1,
+      "the filtered recommendation set is marked only after its cards and arrows match the publication");
     assert.deepEqual(await page.locator(".recommendation-item[data-rank]").evaluateAll((els) => els.map((el) => [el.dataset.rank, el.dataset.multipvRank])),
-      [["1", "3"], ["2", "4"], ["3", "5"], ["4", "2"], ["5", "1"]],
+      [["1", "3"], ["2", "4"], ["3", "5"], ["4", "2"]],
       "cards distinguish their final recommendation order from source MultiPV ranks");
     assert.deepEqual(await page.locator(".recommendation-item[data-rank]").evaluateAll((els) => els.map((el) => getComputedStyle(el.querySelector(".recommendation-rank-dot")).backgroundColor)),
-      ["rgb(52, 152, 255)", "rgb(166, 173, 183)", "rgb(166, 173, 183)", "rgb(166, 173, 183)", "rgb(166, 173, 183)"],
+      ["rgb(52, 152, 255)", "rgb(166, 173, 183)", "rgb(166, 173, 183)", "rgb(166, 173, 183)"],
       "cards use blue for first and neutral gray for all remaining ranks");
     assert.deepEqual(await page.locator(".move-arrow").evaluateAll((els) => els.map((el) => getComputedStyle(el).stroke)),
       ["rgb(166, 173, 183)", "rgb(166, 173, 183)", "rgb(52, 152, 255)"],
@@ -272,9 +272,27 @@ try {
       "the Black candidate card keeps its negative White-perspective score after the move");
     const firstUci = await page.locator('.recommendation-item[data-rank="1"]').getAttribute("data-uci");
     const firstScore = await page.locator('.recommendation-item[data-rank="1"] .recommendation-eval').innerText();
+    const arrowsBeforeFlip = await page.locator(".move-arrow").evaluateAll((els) => els.map((el) => ({
+      rank: [...el.classList].map((name) => name.match(/^arrow-rank-(\d+)$/)?.[1]).find(Boolean),
+      uci: el.dataset.uci, x1: el.getAttribute("x1"), y1: el.getAttribute("y1"), x2: el.getAttribute("x2"), y2: el.getAttribute("y2")
+    })));
+    assert.equal(arrowsBeforeFlip.length, 3, "the black-to-move position shows only the first three filtered recommendations");
+    assert.deepEqual(arrowsBeforeFlip.map(({ rank, uci }) => [rank, uci]), [
+      ["3", await page.locator('.recommendation-item[data-rank="3"]').getAttribute("data-uci")],
+      ["2", await page.locator('.recommendation-item[data-rank="2"]').getAttribute("data-uci")],
+      ["1", firstUci]
+    ], "each black-position arrow references the exact visible card candidate");
     await page.locator('[data-action="flip"]').first().click();
     assert.equal(await page.locator('.recommendation-item[data-rank="1"]').getAttribute("data-uci"), firstUci);
     assert.equal(await page.locator('.recommendation-item[data-rank="1"] .recommendation-eval').innerText(), firstScore);
+    const arrowsAfterFlip = await page.locator(".move-arrow").evaluateAll((els) => els.map((el) => ({
+      rank: [...el.classList].map((name) => name.match(/^arrow-rank-(\d+)$/)?.[1]).find(Boolean),
+      uci: el.dataset.uci, x1: el.getAttribute("x1"), y1: el.getAttribute("y1"), x2: el.getAttribute("x2"), y2: el.getAttribute("y2")
+    })));
+    assert.deepEqual(arrowsAfterFlip.map(({ rank, uci }) => [rank, uci]), arrowsBeforeFlip.map(({ rank, uci }) => [rank, uci]),
+      "flipping for Black preserves card-to-arrow rank/UCI correspondence");
+    assert.notDeepEqual(arrowsAfterFlip.map(({ x1, y1, x2, y2 }) => [x1, y1, x2, y2]),
+      arrowsBeforeFlip.map(({ x1, y1, x2, y2 }) => [x1, y1, x2, y2]), "the SVG geometry follows the flipped board orientation");
     await context.close();
   }
 
@@ -445,7 +463,7 @@ try {
     await context.close();
   }
 
-  console.log("Browser E2E passed: coherent 3/6/9/12 stages, five ranked candidates for both sides, white-perspective scores, DOM-verified arrow metrics, exact post-move forecasts, equal-depth retention, frozen final result, and editor isolation/apply.");
+  console.log("Browser E2E passed: coherent 3/6/9/12 stages, threshold-filtered post-move rankings for both sides, white-perspective scores, DOM-verified cards/arrows, exact post-move forecasts, equal-depth retention, frozen final result, and editor isolation/apply.");
   console.log("Screenshots: " + screenshots);
 } finally {
   await browser.close();

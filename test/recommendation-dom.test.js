@@ -33,3 +33,14 @@ test("startup marker requires five visible cards and the matching first three ar
   assert.equal(recommendationDomMatchesResult({ result: { ...threeCandidateResult, rankingComplete: false }, positionId: "fen-id", expectedCount: 3, cards: threeCards, arrows }), false);
   assert.equal(recommendationDomMatchesResult({ result: { ...threeCandidateResult, rankingComparable: undefined }, positionId: "fen-id", expectedCount: 3, cards: threeCards, arrows }), false);
 });
+
+test("startup DOM validation accepts a filtered list shorter than the MultiPV pool", () => {
+  const filtered = { ...result, rankedCandidates: candidates.slice(0, 2) };
+  const filteredCards = cards.slice(0, 2);
+  const filteredArrows = arrows.slice(0, 2);
+  assert.equal(recommendationDomMatchesResult({ result: filtered, positionId: "fen-id", expectedCount: 2,
+    cards: filteredCards, arrows: filteredArrows }), true);
+  assert.equal(recommendationDomMatchesResult({ result: filtered, positionId: "fen-id", expectedCount: 5,
+    cards: filteredCards, arrows: filteredArrows }), false,
+    "a filtered panel is checked against its actual qualifying count, not the requested MultiPV count");
+});
