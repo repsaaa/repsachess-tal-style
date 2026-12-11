@@ -1,5 +1,5 @@
 const SQUARE_RE = /^[a-h][1-8][a-h][1-8][qrbn]?$/i;
-export const MAX_DISPLAYED_ARROWS = 3;
+export const MAX_DISPLAYED_ARROWS = 2;
 
 /** Return a trimmed SVG segment that remains exactly on the square-center axis. */
 export function arrowSegment(uci, flipped = false, trimStart = 0.16, trimEnd = 0.20, laneOffset = 0) {

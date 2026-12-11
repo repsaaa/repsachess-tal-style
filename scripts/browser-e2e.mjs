@@ -192,11 +192,11 @@ try {
     assert.equal(await page.locator(".recommendation-item[data-rank]").count(), 4, "only the four checked candidates within 50 cp are rendered");
     assert.match(await page.locator(".recommendation-basis").innerText(), /4 из 5 вариантов MultiPV/);
     assert.deepEqual(await page.locator(".arrow-overlay .move-arrow").evaluateAll((els) => els.map((el) => el.getAttribute("class"))),
-      ["move-arrow arrow-rank-3", "move-arrow arrow-rank-2", "move-arrow arrow-rank-1"],
-      "only the top three arrows paint in rank order so blue rank 1 remains on top");
+      ["move-arrow arrow-rank-2", "move-arrow arrow-rank-1"],
+      "only the top two arrows paint in rank order so blue rank 1 remains on top");
     assert.equal(await page.locator(".eval-white-fill").evaluate((el) => el.style.height), "82.2%", "the scale uses root WDL from the same root line");
     assert.equal(await page.locator(".recommendation-line").count(), 4, "each qualifying recommendation has its own continuation");
-    assert.equal(await page.locator(".move-arrow").count(), 3, "four qualifying cards are retained while the board shows only three arrows");
+    assert.equal(await page.locator(".move-arrow").count(), 2, "four qualifying cards are retained while the board shows only two arrows");
     assert.equal(await page.locator(".move-arrow.arrow-rank-2").count(), 1);
     assert.equal(await page.evaluate(() => performance.getEntriesByName("repsachess:first-visible-filtered-recommendations").length), 1,
       "the filtered recommendation set is marked only after its cards and arrows match the publication");
@@ -207,20 +207,19 @@ try {
       ["rgb(52, 152, 255)", "rgb(166, 173, 183)", "rgb(166, 173, 183)", "rgb(166, 173, 183)"],
       "cards use blue for first and neutral gray for all remaining ranks");
     assert.deepEqual(await page.locator(".move-arrow").evaluateAll((els) => els.map((el) => getComputedStyle(el).stroke)),
-      ["rgb(166, 173, 183)", "rgb(166, 173, 183)", "rgb(52, 152, 255)"],
-      "the three arrows use neutral gray and blue, with the blue arrow on top");
+      ["rgb(166, 173, 183)", "rgb(52, 152, 255)"],
+      "the two arrows use neutral gray and blue, with the blue arrow on top");
     assert.deepEqual(await page.locator(".move-arrow").evaluateAll((els) => els.map((el) => getComputedStyle(el).strokeWidth)),
-      ["0.09px", "0.12px", "0.12px"], "third, second and first arrow widths follow their specified ratios");
+      ["0.12px", "0.12px"], "both displayed arrows use equal 0.12 thickness");
     assert.deepEqual(await page.locator(".arrow-overlay marker").evaluateAll((els) => els.map((marker) => [
       marker.id, marker.getAttribute("markerWidth"), marker.getAttribute("markerHeight"),
       getComputedStyle(marker.querySelector("path")).fill
     ])), [
       ["rank-marker-1", "0.24", "0.24", "rgb(52, 152, 255)"],
       ["rank-marker-2", "0.24", "0.24", "rgb(166, 173, 183)"],
-      ["rank-marker-3", "0.18", "0.18", "rgb(166, 173, 183)"]
-    ], "each marker scales with its line width and uses only the requested colors");
+    ], "the two markers match the equal line widths and requested colors");
     assert.deepEqual(await page.locator(".move-arrow").evaluateAll((els) => els.map((el) => getComputedStyle(el).strokeDasharray)),
-      ["none", "none", "none"], "all three arrow lines are solid");
+      ["none", "none"], "both arrow lines are solid");
     const firstRecommendation = await page.locator('.recommendation-item[data-rank="1"]').getAttribute("data-uci");
     const firstRecommendationScore = await page.locator('.recommendation-item[data-rank="1"] .recommendation-eval').innerText();
     await page.locator('[data-action="flip"]').first().click();
@@ -276,9 +275,8 @@ try {
       rank: [...el.classList].map((name) => name.match(/^arrow-rank-(\d+)$/)?.[1]).find(Boolean),
       uci: el.dataset.uci, x1: el.getAttribute("x1"), y1: el.getAttribute("y1"), x2: el.getAttribute("x2"), y2: el.getAttribute("y2")
     })));
-    assert.equal(arrowsBeforeFlip.length, 3, "the black-to-move position shows only the first three filtered recommendations");
+    assert.equal(arrowsBeforeFlip.length, 2, "the black-to-move position shows only the first two filtered recommendations");
     assert.deepEqual(arrowsBeforeFlip.map(({ rank, uci }) => [rank, uci]), [
-      ["3", await page.locator('.recommendation-item[data-rank="3"]').getAttribute("data-uci")],
       ["2", await page.locator('.recommendation-item[data-rank="2"]').getAttribute("data-uci")],
       ["1", firstUci]
     ], "each black-position arrow references the exact visible card candidate");

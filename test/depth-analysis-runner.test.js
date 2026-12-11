@@ -117,7 +117,7 @@ test("mate candidates are filtered categorically without converting mate distanc
   assert.equal(safe[0].comparisonScore.cp, null);
 });
 
-test("runner publishes only threshold-qualified cards and its top three arrows share the same candidates", () => {
+test("runner publishes only threshold-qualified cards and its visible arrows share the first two candidates", () => {
   const engine = new FakeEngine();
   let final;
   const runner = new ProgressiveAnalysisRunner({ engine, onFinal: (value) => { final = value; } });

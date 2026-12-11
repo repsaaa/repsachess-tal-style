@@ -22,17 +22,17 @@ function assertCollinearWithCenterAxis(uci, flipped) {
   assert.ok((b.x - line.x2) * moveX + (b.y - line.y2) * moveY > 0, "line ends before the destination center");
 }
 
-test("the three displayed arrow routes stay centered before and after a board flip", () => {
+test("the displayed arrow routes stay centered before and after a board flip", () => {
   for (const move of ["e2e4", "b1c3", "e1g1", "a7a8q", "h2h1n"]) {
     assertCollinearWithCenterAxis(move, false);
     assertCollinearWithCenterAxis(move, true);
   }
 });
 
-test("only three arrow geometries are calculated and blue remains the top layer", () => {
+test("only two arrow geometries are calculated and blue remains the top layer", () => {
   const routes = [1, 2, 3, 4, 5].map((recommendationRank) => ({ recommendationRank, uci: "a7a8q" }));
-  assert.deepEqual(arrowsInRenderOrder(routes).map(({ recommendationRank }) => recommendationRank), [3, 2, 1]);
-  assert.equal(arrowsInRenderOrder(routes).length, 3);
+  assert.deepEqual(arrowsInRenderOrder(routes).map(({ recommendationRank }) => recommendationRank), [2, 1]);
+  assert.equal(arrowsInRenderOrder(routes).length, 2);
   assert.equal(arrowSegment("invalid", false), null);
 });
 
@@ -42,11 +42,11 @@ test("only overlapping routes receive a small local lane; unrelated routes stay 
     { recommendationRank: 2, uci: "d2d4" }
   ]);
   assert.ok(ordinary.every((candidate) => candidate.arrowLaneOffset === 0));
-  const promotions = arrowsInRenderOrder(["q", "r", "b"].map((piece, index) => ({
+  const promotions = arrowsInRenderOrder(["q", "r"].map((piece, index) => ({
     recommendationRank: index + 1, uci: "a7a8" + piece
   }))).sort((a, b) => a.recommendationRank - b.recommendationRank);
   const segments = promotions.map((candidate) => arrowSegment(candidate.uci, false, 0.16, 0.20, candidate.arrowLaneOffset));
-  assert.equal(new Set(segments.map((segment) => `${segment.x1},${segment.y1},${segment.x2},${segment.y2}`)).size, 3,
+  assert.equal(new Set(segments.map((segment) => `${segment.x1},${segment.y1},${segment.x2},${segment.y2}`)).size, 2,
     "coincident promotion routes get distinct local lanes");
   for (const segment of segments) {
     const dx = segment.x2 - segment.x1;

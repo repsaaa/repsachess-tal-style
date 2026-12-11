@@ -1,6 +1,6 @@
 {
   "name": "repsachess",
-  "version": "0.2.43",
+  "version": "0.2.44",
   "private": true,
   "description": "Offline Stockfish analysis with five post-move ranked recommendations",
   "main": "electron/main.cjs",

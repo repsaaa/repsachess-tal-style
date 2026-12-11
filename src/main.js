@@ -300,7 +300,7 @@ function arrowSvgContent() {
   for (const candidate of arrowsInRenderOrder(candidates)) add(candidate);
   return '<defs>' + Array.from({ length: MAX_DISPLAYED_ARROWS }, (_, index) => {
     const rank = index + 1;
-    const size = rank < 3 ? 0.24 : 0.18;
+    const size = 0.24;
     const half = size / 2;
     return '<marker id="rank-marker-' + rank + '" markerWidth="' + size + '" markerHeight="' + size + '" refX="' + (size * 0.84) + '" refY="' + half + '" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L' + size + ',' + half + ' L0,' + size + ' z" fill="' + (rank === 1 ? "var(--rank-1)" : "var(--rank-neutral)") + '"/></marker>';
   }).join("") + '</defs>' +

@@ -106,7 +106,7 @@ try {
 
   async function measureStartup(label) {
     const requestStart = wasmRequests.length;
-    const firstFiveMeasurement = page.waitForFunction(() =>
+    const firstVisibleMeasurement = page.waitForFunction(() =>
       performance.getEntriesByName("repsachess:first-visible-recommendations-depth-3").length > 0,
     null, { timeout: waitMs }).then(() => page.evaluate(() => {
       const mark = (name) => performance.getEntriesByName("repsachess:" + name).at(0)?.startTime ?? null;
@@ -123,14 +123,14 @@ try {
         fromSearchMs: mark("first-visible-recommendations-depth-3") === null || mark("search-start") === null
           ? null : Math.round(mark("first-visible-recommendations-depth-3") - mark("search-start")),
         recommendationCount: recommendations.length,
-        arrowCount: document.querySelectorAll(".move-arrow.arrow-rank-1, .move-arrow.arrow-rank-2, .move-arrow.arrow-rank-3").length,
+        arrowCount: document.querySelectorAll(".move-arrow.arrow-rank-1, .move-arrow.arrow-rank-2").length,
         recommendations
       };
     })).catch(() => null);
     const resultObserved = page.waitForFunction(() =>
       performance.getEntriesByName("repsachess:analysis-complete").length > 0,
     null, { timeout: waitMs }).then(() => true).catch(() => false);
-    const firstFive = await firstFiveMeasurement;
+    const firstVisibleSet = await firstVisibleMeasurement;
     const didComplete = await resultObserved;
 
     const report = await page.evaluate((targetDepth) => {
@@ -180,14 +180,14 @@ try {
           text: element.textContent?.trim() || ""
         })),
         recommendationCount: document.querySelectorAll(".recommendation-item[data-rank]").length,
-        rankArrowCount: document.querySelectorAll(".move-arrow.arrow-rank-1, .move-arrow.arrow-rank-2, .move-arrow.arrow-rank-3").length,
-        visibleArrowLimit: 3
+        rankArrowCount: document.querySelectorAll(".move-arrow.arrow-rank-1, .move-arrow.arrow-rank-2").length,
+        visibleArrowLimit: 2
       };
     }, ANALYSIS_TARGET_DEPTH);
     return {
       run: label,
-      firstFiveRecommendationsWithin3s: firstFive?.fromSearchMs !== null && firstFive?.fromSearchMs <= 3000,
-      firstFive,
+      firstVisibleSetWithin3s: firstVisibleSet?.fromSearchMs !== null && firstVisibleSet?.fromSearchMs <= 3000,
+      firstVisibleSet,
       finalTargetDepthReached: didComplete && report.recommendations.some((item) => item.text.includes("глубина " + ANALYSIS_TARGET_DEPTH)),
       resultObserved: didComplete,
       wasmRequests: wasmRequests.slice(requestStart),
