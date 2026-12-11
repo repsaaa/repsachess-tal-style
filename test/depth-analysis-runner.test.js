@@ -130,8 +130,8 @@ test("runner publishes only threshold-qualified cards and its visible arrows sha
   }
   assert.equal(final.complete, true, "all five engine candidates can be fully evaluated even when only four pass the threshold");
   assert.deepEqual(final.snapshot.rankedCandidates.map((candidate) => candidate.uci), UCIS.slice(0, 4));
-  assert.deepEqual(final.snapshot.rankedCandidates.slice(0, 3).map((candidate) => candidate.uci), UCIS.slice(0, 3),
-    "the first three eligible panel candidates are the only arrow candidates");
+  assert.deepEqual(final.snapshot.rankedCandidates.slice(0, 2).map((candidate) => candidate.uci), UCIS.slice(0, 2),
+    "only the first two eligible panel candidates can receive board arrows");
   assert.equal(final.snapshot.rankingPoolSize, 5);
   assert.equal(final.snapshot.rankingCount, 4);
 });

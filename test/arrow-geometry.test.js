@@ -36,6 +36,11 @@ test("only two arrow geometries are calculated and blue remains the top layer", 
   assert.equal(arrowSegment("invalid", false), null);
 });
 
+test("a single eligible recommendation creates only the blue first-rank arrow", () => {
+  const arrows = arrowsInRenderOrder([{ recommendationRank: 1, uci: "e2e4" }]);
+  assert.deepEqual(arrows.map(({ recommendationRank, uci }) => [recommendationRank, uci]), [[1, "e2e4"]]);
+});
+
 test("only overlapping routes receive a small local lane; unrelated routes stay centered", () => {
   const ordinary = arrowsInRenderOrder([
     { recommendationRank: 1, uci: "e2e4" },
