@@ -36,7 +36,7 @@ test("coincident and crossing arrow paths keep consistent layers with blue rende
   assert.equal(arrowSegment("invalid", false), null);
 });
 
-test("only identical square routes receive a small local lane for promotion alternatives", () => {
+test("only overlapping routes receive a small local lane; unrelated routes stay centered", () => {
   const ordinary = arrowsInRenderOrder([
     { recommendationRank: 1, uci: "e2e4" },
     { recommendationRank: 2, uci: "d2d4" }
@@ -53,4 +53,28 @@ test("only identical square routes receive a small local lane for promotion alte
     const dy = segment.y2 - segment.y1;
     assert.ok(Math.abs(dx) < 1e-10, "local lanes stay parallel to the shared route");
   }
+});
+
+test("partially overlapping e2e4 and e2e3 arrows separate locally in either board orientation", () => {
+  for (const flipped of [false, true]) {
+    const [longBlue, shortOrange] = arrowsInRenderOrder([
+      { recommendationRank: 1, uci: "e2e4" },
+      { recommendationRank: 2, uci: "e2e3" }
+    ]).sort((a, b) => a.recommendationRank - b.recommendationRank);
+    assert.equal(longBlue.arrowLaneOffset, 0, "the top-ranked blue arrow remains on the square-center axis");
+    assert.notEqual(shortOrange.arrowLaneOffset, 0, "the shorter overlapping arrow gets a local lane");
+
+    const blueSegment = arrowSegment(longBlue.uci, flipped, 0.16, 0.20, longBlue.arrowLaneOffset);
+    const orangeSegment = arrowSegment(shortOrange.uci, flipped, 0.16, 0.20, shortOrange.arrowLaneOffset);
+    const dx = blueSegment.x2 - blueSegment.x1;
+    const dy = blueSegment.y2 - blueSegment.y1;
+    const separation = Math.abs(dx * (orangeSegment.y1 - blueSegment.y1) - dy * (orangeSegment.x1 - blueSegment.x1)) / Math.hypot(dx, dy);
+    assert.ok(separation > 0.05 && separation < 0.06, "the shared segment is visibly separated by a small lane");
+    assertCollinearWithCenterAxis(longBlue.uci, flipped);
+  }
+  const renderOrder = arrowsInRenderOrder([
+    { recommendationRank: 1, uci: "e2e4" },
+    { recommendationRank: 2, uci: "e2e3" }
+  ]);
+  assert.deepEqual(renderOrder.map(({ recommendationRank }) => recommendationRank), [2, 1], "blue remains rendered last");
 });
