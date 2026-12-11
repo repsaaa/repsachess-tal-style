@@ -1,7 +1,6 @@
 import { Chess } from "chess.js";
 
 export const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
-export const MAX_WDL_EXPECTED_SCORE_LOSS = 0.05;
 
 function isFiniteScore(value) {
   return (typeof value === "number" || typeof value === "string") &&
@@ -222,86 +221,6 @@ export function isOrderedMultiPvPrefix(lines) {
 export function isCompleteMultiPvSnapshot(lines, expectedPvs, positionId = null, positionFen = null) {
   return Array.isArray(lines) && Number.isInteger(expectedPvs) && lines.length === expectedPvs &&
     isValidMultiPvPrefix(lines, expectedPvs, positionId, positionFen);
-}
-
-export function evaluationLoss(best, candidate) {
-  if (!best || !candidate) return Infinity;
-  if (best.mate != null || candidate.mate != null ||
-      !isFiniteScore(best.cp) || !isFiniteScore(candidate.cp)) return Infinity;
-  return Math.max(0, Number(best.cp) - Number(candidate.cp));
-}
-
-export function formatEvaluationDelta(best, candidate, sideToMove = "w") {
-  if (!best || !candidate) return "—";
-  if (best.mate != null || candidate.mate != null) {
-    return formatEvaluation(best, sideToMove) + " → " + formatEvaluation(candidate, sideToMove);
-  }
-  const loss = evaluationLoss(best, candidate);
-  if (!Number.isFinite(loss)) return "—";
-  return loss === 0 ? "0.00" : "−" + (loss / 100).toFixed(2);
-}
-
-export function evaluationSafetyLimit(best, maxLoss = 50) {
-  return Math.min(50, Math.max(0, Number(maxLoss) || 0));
-}
-
-/** For cp/cp PV2, use the configured pawn threshold only. Mate scores keep outcome checks. */
-export function isSecondMoveWithinThreshold(best, second, maxLoss = 50) {
-  if (!best || !second || best.bound != null || second.bound != null) return false;
-  if (best.mate != null || second.mate != null) return isCandidateSafe(best, second, maxLoss);
-  if (!isFiniteScore(best.cp) || !isFiniteScore(second.cp)) return false;
-  return evaluationLoss(best, second) <= evaluationSafetyLimit(best, maxLoss);
-}
-
-function expectedScore(wdl) {
-  if (!Array.isArray(wdl) || wdl.length !== 3) return null;
-  const values = wdl.map(Number);
-  if (values.some((value) => !Number.isFinite(value) || value < 0)) return null;
-  const [wins, draws, losses] = values;
-  const total = wins + draws + losses;
-  if (total <= 0) return null;
-  return (wins + draws / 2) / total;
-}
-
-export function wdlExpectedScoreLoss(best, candidate) {
-  const bestExpectedScore = expectedScore(best?.wdl);
-  const candidateExpectedScore = expectedScore(candidate?.wdl);
-  if (bestExpectedScore === null || candidateExpectedScore === null) return null;
-  return Math.max(0, bestExpectedScore - candidateExpectedScore);
-}
-
-export function isCandidateSafe(best, candidate, maxLoss = 50) {
-  if (best?.bound || candidate?.bound) return false;
-  const bestIsMate = best?.mate != null;
-  const candidateIsMate = candidate?.mate != null;
-  const wdlLoss = wdlExpectedScoreLoss(best, candidate);
-  const wdlSafe = wdlLoss !== null && wdlLoss <= MAX_WDL_EXPECTED_SCORE_LOSS + 1e-9;
-
-  if (!bestIsMate && !candidateIsMate) {
-    if (evaluationLoss(best, candidate) > evaluationSafetyLimit(best, maxLoss)) return false;
-    return wdlLoss === null || wdlSafe;
-  }
-
-  // A mate score has no centipawn equivalent. Use the actual forced outcome
-  // when both lines report mate; for mixed mate/cp scores require comparable
-  // WDL from both lines or refuse to recommend the alternative.
-  if (bestIsMate && candidateIsMate) {
-    if (best.mate > 0 && candidate.mate < 0) return false;
-    if (best.mate < 0 && candidate.mate < 0 && Math.abs(candidate.mate) < Math.abs(best.mate)) return false;
-    return wdlLoss === null || wdlSafe;
-  }
-  if (candidateIsMate && candidate.mate < 0) return false;
-  return wdlLoss !== null && wdlSafe;
-}
-
-/** Selects the lowest-ranked still-safe Stockfish alternative from #3 onward. */
-export function selectStockfishAlternative(lines, { expectedPvs, positionId, fen, maxLoss = 50 } = {}) {
-  const count = expectedPvs ?? lines?.length;
-  if (!isCompleteMultiPvSnapshot(lines, count, positionId, fen) || !isOrderedMultiPvPrefix(lines) || count < 3) return null;
-  const baseline = lines[0];
-  const candidates = lines.slice(2).filter((line) => isCandidateSafe(baseline, line, maxLoss));
-  const candidate = candidates.at(-1);
-  return candidate ? { ...candidate, loss: evaluationLoss(baseline, candidate) } : null;
 }
 
 export function positionFromEditor(board, turn, rights, ep = "-", halfmove = 0, fullmove = 1) {

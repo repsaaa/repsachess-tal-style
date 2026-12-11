@@ -207,6 +207,20 @@ test("one go depth-ten search streams progressive lines, finalizes at bestmove, 
   }
 });
 
+test("search-start instrumentation fires with the exact request immediately before go", () => {
+  const runtime = installWorker();
+  const engine = new UciEngine("stockfish.js");
+  const starts = [];
+  engine.onSearchStart = (request) => starts.push(request);
+  try {
+    engine.requestAnalysis({ fen: START, multipv: 5, depth: 12 });
+    const worker = runtime.workers[0];
+    ready(engine, worker);
+    assert.deepEqual(starts, [{ fen: START, multipv: 5, depth: 12 }]);
+    assert.equal(worker.commands.at(-1), "go depth 12", "the timing mark corresponds to a dispatched UCI search");
+  } finally { engine.terminate(); runtime.restore(); }
+});
+
 test("repeated cancellation sends one stop and cannot let an old bestmove terminate the queued FEN", () => {
   const runtime = installWorker();
   const engine = new UciEngine("stockfish.js");

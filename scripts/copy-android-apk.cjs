@@ -62,7 +62,7 @@ const permissions = run(path.join(buildTools, aaptName), ["dump", "permissions",
 const requestedPermissions = [...permissions.matchAll(/uses-permission(?:-sdk-\d+)?\s*:\s*name='([^']+)'/gi)].map((match) => match[1]);
 if (requestedPermissions.some((permission) => permission !== "android.permission.INTERNET") ||
     requestedPermissions.filter((permission) => permission === "android.permission.INTERNET").length !== 1) {
-  throw new Error("APK must request only INTERNET, exactly once, for the opt-in Cloud Eval request.");
+  throw new Error("APK must request only INTERNET, exactly once, for the GitHub Releases update check.");
 }
 
 const previous = path.join(root, "dist", "repsachess-android-v0.1.5.apk");

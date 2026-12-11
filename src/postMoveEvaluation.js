@@ -57,7 +57,8 @@ export function evaluationStatusText(evaluationView, result = null, hasWdl = fal
 
 /** Capture only an evaluated child FEN belonging to the exact hint the user played. */
 export function capturePlayedMoveEvaluation(result, sourceFen, playedUci, resultingFen, config = {}) {
-  if (!result || result.source !== "stockfish" || !playedUci || !Array.isArray(result.candidates)) return null;
+  if (!result || result.source !== "stockfish" || !playedUci || !Array.isArray(result.rankedCandidates) ||
+      !Array.isArray(result.rootCandidates)) return null;
   try {
     const source = new Chess(sourceFen);
     const normalizedSourceFen = source.fen();
@@ -68,8 +69,11 @@ export function capturePlayedMoveEvaluation(result, sourceFen, playedUci, result
     if (canonicalPositionId(playedPosition) !== resultingPositionId || result.positionId !== sourcePositionId ||
         JSON.stringify(config) !== result.configKey) return null;
 
-    const recommendation = [result.best, result.second, result.creative].find((candidate) => candidate?.uci === playedUci);
+    const recommendation = result.rankedCandidates.find((candidate) => candidate?.uci === playedUci);
     if (!recommendation) return null;
+    const rootCandidate = result.rootCandidates.find((candidate) => candidate?.multipv === recommendation.multipv &&
+      candidate?.uci === playedUci);
+    if (!rootCandidate || rootCandidate.afterMoveEvaluation !== recommendation.afterMoveEvaluation) return null;
     const entry = recommendation.afterMoveEvaluation;
     if (!entry || entry.engineVersion !== ENGINE_VERSION || entry.uci !== playedUci ||
         entry.rootAnalysisId !== result.analysisId || entry.rootDepth !== recommendation.depth ||
@@ -120,23 +124,23 @@ export function evaluationForCurrentPosition(node, currentFen, config = {}, sear
     return Object.freeze({ candidate: cached.terminalOutcome ? { terminalOutcome: cached.terminalOutcome } : cached.line,
       turn, cached, terminalOutcome: cached.terminalOutcome || null, source: "stockfish" });
   }
-  return Object.freeze({ candidate: searchResult?.objectiveBest || searchResult?.best || null, turn, cached: null, source: searchResult?.source || null });
+  return Object.freeze({ candidate: searchResult?.objectiveBest || null, turn, cached: null, source: searchResult?.source || null });
 }
 
 /** Close an interrupted search without leaving UI rows that claim a child score is still running. */
 export function finalizeUnavailablePostMoveEvaluations(result) {
-  if (!result || !Array.isArray(result.candidates)) return result;
-  const candidates = result.candidates.map((candidate) => Object.freeze({
+  if (!result || !Array.isArray(result.rankedCandidates) || !Array.isArray(result.rootCandidates)) return result;
+  const finalize = (candidate) => Object.freeze({
     ...candidate,
     afterMoveStatus: candidate.afterMoveEvaluation ? "ready" : "unavailable"
+  });
+  const rankedCandidates = result.rankedCandidates.map((candidate) => Object.freeze({
+    ...finalize(candidate)
   }));
-  const find = (candidate) => candidate && candidates.find((item) =>
-    item.multipv === candidate.multipv && item.uci === candidate.uci) || null;
+  const rootCandidates = result.rootCandidates.map(finalize);
   return Object.freeze({
     ...result,
-    candidates: Object.freeze(candidates),
-    best: find(result.best),
-    second: find(result.second),
-    creative: find(result.creative)
+    rankedCandidates: Object.freeze(rankedCandidates),
+    rootCandidates: Object.freeze(rootCandidates)
   });
 }

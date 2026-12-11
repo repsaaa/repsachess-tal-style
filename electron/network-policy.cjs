@@ -16,8 +16,7 @@ function isAllowedAppRequest({ url, method, appOrigin, developmentOrigin } = {})
   const devOrigin = originOf(developmentOrigin);
   if ((localOrigin && target.origin === localOrigin) || (devOrigin && target.origin === devOrigin)) return true;
 
-  return requestMethod === "GET" && target.protocol === "https:" && target.hostname === "lichess.org" &&
-    target.port === "" && !target.username && !target.password && target.pathname === "/api/cloud-eval";
+  return false;
 }
 
 module.exports = { isAllowedAppRequest };

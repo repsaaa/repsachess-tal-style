@@ -1,6 +1,6 @@
 /** Describe whether the analysis UI should wait, show a result, or show a stopped state. */
 export function analysisWaitState({ result = null, engineStatus = "", analysisPaused = false,
-  backgroundPaused = false, targetDepth = 10 } = {}) {
+  backgroundPaused = false, targetDepth = 12 } = {}) {
   const status = String(engineStatus || "").trim();
   if (analysisPaused || backgroundPaused) return { kind: "stopped", text: status ||
     (backgroundPaused ? "Анализ приостановлен в фоне" : "Остановлено") };
@@ -20,12 +20,6 @@ export function analysisWaitState({ result = null, engineStatus = "", analysisPa
   if (result) return null;
   if (/загрузка/i.test(status)) return { kind: "loading", text: "Загружается Stockfish 19 Full" };
   return { kind: "loading", text: "Считаем позицию…" };
-}
-
-export function creativeRecommendationEmptyText(waitState, result = null) {
-  if (waitState?.kind === "loading" || waitState?.kind === "progress") return "Ищем подходящий ход.";
-  if (!waitState && result?.complete && !result.partial) return "Подходящего хода нет.";
-  return waitState?.text || "Подходящий ход недоступен.";
 }
 
 export function missingBestEvaluationText(waitState) {

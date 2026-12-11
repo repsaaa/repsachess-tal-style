@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { analysisWaitState, creativeRecommendationEmptyText, missingBestEvaluationText, shouldApplyEngineReadyProgress } from "../src/analysisStatus.js";
+import { analysisWaitState, missingBestEvaluationText, shouldApplyEngineReadyProgress } from "../src/analysisStatus.js";
 
 test("terminal errors and final incomplete results are reported as stopped, never as running", () => {
   for (const engineStatus of [
@@ -38,12 +38,11 @@ test("only active preliminary snapshots and loading states show progress", () =>
   assert.equal(analysisWaitState({ result: { complete: true } }), null);
 });
 
-test("recommendation placeholders follow the shared active analysis state", () => {
+test("best evaluation placeholder follows the shared active analysis state", () => {
   for (const waitState of [
     analysisWaitState({ engineStatus: "Загрузка Stockfish" }),
     analysisWaitState({ result: { complete: false } })
   ]) {
-    assert.equal(creativeRecommendationEmptyText(waitState), "Ищем подходящий ход.");
     assert.equal(missingBestEvaluationText(waitState), "Оценка после хода: анализируется");
   }
 });
@@ -61,17 +60,20 @@ test("terminal, error, timeout, incomplete and manual-stop states never claim a 
     const waitState = analysisWaitState(input);
     assert.notEqual(waitState.kind, "loading");
     assert.notEqual(waitState.kind, "progress");
-    assert.doesNotMatch(creativeRecommendationEmptyText(waitState, input.result), /Ищем подходящий ход/i);
     assert.doesNotMatch(missingBestEvaluationText(waitState), /анализируется/i);
   }
 });
 
-test("completed no-candidate result reports no safe creative move, not active search", () => {
+test("completed result has no pending best-evaluation placeholder", () => {
   const result = { complete: true, partial: false };
   const waitState = analysisWaitState({ result, engineStatus: "Анализ завершён" });
   assert.equal(waitState, null);
-  assert.equal(creativeRecommendationEmptyText(waitState, result), "Подходящего хода нет.");
   assert.equal(missingBestEvaluationText(waitState), "Оценка после хода недоступна");
+});
+
+test("partial results report the v0.2.37 depth target", () => {
+  assert.match(analysisWaitState({ result: { partial: true, reason: "incomplete-multipv" } }).text, /12 ply/);
+  assert.match(analysisWaitState({ result: { partial: true, reason: "depth-limit" } }).text, /12 ply/);
 });
 
 test("late Stockfish ready progress only updates the untouched startup state", () => {

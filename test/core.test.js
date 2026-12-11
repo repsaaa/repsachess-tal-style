@@ -6,22 +6,16 @@ import {
   evaluationBarFill,
   evaluationBarAnchor,
   isOrderedMultiPvPrefix,
-  evaluationSafetyLimit,
-  evaluationLoss,
   formatEvaluation,
   formatWhitePerspectiveEvaluation,
   formatSideToMoveEvaluation,
-  formatEvaluationDelta,
   positionAfterUci,
   groupMoveHistory,
   getPositionOutcome,
   isCompleteMultiPvSnapshot,
   isValidMultiPvPrefix,
-  isCandidateSafe,
-  isSecondMoveWithinThreshold,
   positionFromEditor,
   readPrincipalVariation,
-  selectStockfishAlternative,
   validatePositionFen,
 } from "../src/core.js";
 import { parseInfoLine, UciEngine } from "../src/uciEngine.js";
@@ -83,7 +77,7 @@ test("evaluation scale uses WDL only, handles side to move and stays neutral whe
   assert.ok(Math.abs(evaluationBarFill(whiteAdvantageFromSideToMove, "w") - 77.6) < 1e-9);
   assert.ok(Math.abs(evaluationBarFill(whiteAdvantageFromSideToMove, "b") - 22.4) < 1e-9);
   assert.equal(evaluationBarFill({ cp: 700, mate: null }, "w"), null,
-    "Cloud Eval without WDL has no invented centipawn-to-probability conversion");
+    "an evaluation without WDL has no invented centipawn-to-probability conversion");
   assert.equal(evaluationBarFill({ mate: 3, cp: null }, "w"), null,
     "mate text does not fabricate a probability if WDL was not supplied");
   assert.equal(evaluationBarAnchor(true), "top", "flipping only changes the visual anchor");
@@ -130,7 +124,7 @@ test("PV1, PV2 and PV3 keep their own scores when converted for black-to-move di
   assert.equal(evaluationBarAnchor(true), "top", "board orientation changes the painted edge, not the numerical white value");
 });
 
-test("black-to-move raw ranking and the 50cp safety boundary stay in Stockfish perspective", () => {
+test("black-to-move raw ranking stays in Stockfish perspective", () => {
   const fen = startFen.replace(" w ", " b ");
   const positionId = canonicalPositionId(fen);
   const lines = ["d7d5", "e7e5", "c7c5"].map((uci, index) => ({
@@ -139,11 +133,7 @@ test("black-to-move raw ranking and the 50cp safety boundary stay in Stockfish p
     uci, pv: uci + " e2e4", bound: null
   }));
   assert.equal(isOrderedMultiPvPrefix(lines), true, "raw black-to-move scores remain highest-first");
-  assert.equal(isSecondMoveWithinThreshold(lines[0], lines[1], 500), true, "the gray move uses raw cp loss and the hard 50cp cap");
-  const creative = selectStockfishAlternative(lines, { expectedPvs: 3, fen, positionId, maxLoss: 500 });
-  assert.equal(creative.uci, "c7c5", "a 50cp loss is safe without sign inversion");
-  assert.equal(creative.loss, 50);
-  assert.equal(formatWhitePerspectiveEvaluation(creative, "b"), "−0.50", "only display converts the selected black line to White's view");
+  assert.equal(formatWhitePerspectiveEvaluation(lines[2], "b"), "−0.50", "only display converts the selected black line to White's view");
 });
 
 test("UCI MultiPV rank order uses side-to-move scores, mate distance, and WDL only when comparable", () => {
@@ -164,18 +154,6 @@ test("UCI MultiPV rank order uses side-to-move scores, mate distance, and WDL on
     "absence of WDL alone does not discard a valid rank");
 });
 
-test("mate evaluations never become centipawn loss and display the actual mate transition", () => {
-  const mateThree = { mate: 3, cp: null };
-  const mateFive = { mate: 5, cp: null };
-  assert.equal(evaluationLoss(mateThree, mateFive), Infinity);
-  assert.equal(isCandidateSafe(mateThree, mateFive), true, "both Stockfish lines retain a forced win");
-  assert.equal(formatEvaluationDelta(mateThree, mateFive), "M3 → M5");
-  assert.equal(isCandidateSafe({ mate: -3, cp: null }, { mate: -5, cp: null }), true);
-  assert.equal(isCandidateSafe({ mate: -3, cp: null }, { mate: -2, cp: null }), false);
-  assert.equal(isCandidateSafe(mateThree, { mate: -1, cp: null }), false, "a forced win cannot be exchanged for a forced loss");
-  assert.equal(formatEvaluationDelta({ mate: 3, cp: null }, { mate: 5, cp: null }, "b"), "−M3 → −M5");
-});
-
 test("rejects empty Stockfish scores instead of interpreting null centipawns as zero", () => {
   const lines = completedLines(20).map((line) => ({ ...line, cp: null, mate: null }));
   assert.equal(isCompleteMultiPvSnapshot(lines, 4, canonicalPositionId(startFen), startFen), false);
@@ -184,9 +162,6 @@ test("rejects empty Stockfish scores instead of interpreting null centipawns as 
   assert.equal(isCompleteMultiPvSnapshot(mateLines, 4, canonicalPositionId(startFen), startFen), true);
   assert.equal(isCompleteMultiPvSnapshot(lines.map((line) => ({ ...line, cp: "" })), 4, canonicalPositionId(startFen), startFen), false);
   assert.equal(isCompleteMultiPvSnapshot(mateLines.map((line) => ({ ...line, mate: "" })), 4, canonicalPositionId(startFen), startFen), false);
-  assert.equal(evaluationLoss({ cp: 30, mate: null }, { cp: null, mate: null }), Infinity);
-  assert.equal(isCandidateSafe({ cp: 30, mate: null }, { cp: null, mate: null }), false);
-  assert.equal(selectStockfishAlternative(lines, { expectedPvs: 4, fen: startFen }), null);
 });
 
 test("accepts only contiguous legal MultiPV prefixes for provisional display", () => {
@@ -202,105 +177,6 @@ test("accepts only contiguous legal MultiPV prefixes for provisional display", (
     canonicalPositionId(startFen), startFen), false, "provisional lines must have one depth");
   assert.equal(isCompleteMultiPvSnapshot(lines.slice(0, 3), 10, canonicalPositionId(startFen), startFen), false,
     "prefixes stay distinct from complete MultiPV sets");
-});
-
-test("mate versus centipawn candidates require comparable WDL unless mate fields establish the outcome", () => {
-  const bestMate = { mate: 3, cp: null };
-  const cpWithoutWdl = { cp: 120, mate: null };
-  assert.equal(isCandidateSafe(bestMate, cpWithoutWdl), false);
-
-  const bestMateWithWdl = { ...bestMate, wdl: [600, 300, 100] };
-  const closeCpWithWdl = { ...cpWithoutWdl, wdl: [580, 320, 100] };
-  const poorCpWithWdl = { ...cpWithoutWdl, wdl: [350, 350, 300] };
-  assert.equal(isCandidateSafe(bestMateWithWdl, closeCpWithWdl), true);
-  assert.equal(isCandidateSafe(bestMateWithWdl, poorCpWithWdl), false);
-
-  const bestCp = { cp: 40, mate: null };
-  const winningMate = { mate: 3, cp: null };
-  assert.equal(isCandidateSafe(bestCp, winningMate), false, "mixed mate/cp scores need WDL data");
-  assert.equal(isCandidateSafe(
-    { ...bestCp, wdl: [500, 300, 200] },
-    { ...winningMate, wdl: [500, 300, 200] }
-  ), true, "comparable WDL confirms safety without inventing a cp delta");
-  assert.equal(formatEvaluationDelta(bestCp, winningMate), "+0.40 → M3");
-  assert.equal(formatEvaluationDelta({ cp: 50, mate: null }, { cp: 50, mate: null }), "0.00");
-});
-
-test("WDL distinguishes safe and unsafe alternatives when both lines report mate", () => {
-  const best = { mate: 3, cp: null, wdl: [700, 200, 100] };
-  const close = { mate: 5, cp: null, wdl: [680, 200, 120] };
-  const differentOutcome = { mate: 5, cp: null, wdl: [500, 300, 200] };
-  assert.equal(isCandidateSafe(best, close), true);
-  assert.equal(isCandidateSafe(best, differentOutcome), false);
-});
-
-test("missing WDL permits mate-to-mate decisions, but blocks mixed mate/cp recommendations", () => {
-  assert.equal(isCandidateSafe({ mate: 3, cp: null }, { mate: 5, cp: null }), true);
-  assert.equal(isCandidateSafe({ mate: 3, cp: null }, { cp: 80, mate: null }), false);
-  assert.equal(isCandidateSafe({ cp: 80, mate: null }, { mate: 3, cp: null }), false);
-  assert.equal(isCandidateSafe({ cp: 80, mate: null }, { cp: 30, mate: null }), true);
-});
-
-test("a forced loss cannot pass mixed-score safety using deceptively close WDL", () => {
-  assert.equal(isCandidateSafe(
-    { cp: 0, mate: null, wdl: [500, 300, 200] },
-    { cp: null, mate: -1, wdl: [480, 300, 220] }
-  ), false);
-});
-
-test("configured centipawn loss limit is capped at half a pawn", () => {
-  const best = { cp: 80, mate: null };
-  const creative = { cp: 30, mate: null };
-  assert.equal(evaluationSafetyLimit(best, 50), 50);
-  assert.equal(evaluationSafetyLimit(best, 100), 50);
-  assert.equal(evaluationSafetyLimit(best, 140), 50, "the configurable safety limit cannot exceed 0.50 pawn");
-  assert.equal(isCandidateSafe(best, creative, 50), true);
-  assert.equal(isCandidateSafe(best, { cp: 30, mate: null }, 60), true, "exactly 50 cp remains inside the hard limit");
-  assert.equal(formatEvaluationDelta(best, { cp: 30, mate: null }), "−0.50");
-  assert.equal(isCandidateSafe(best, { cp: 19, mate: null }, 60), false, "the configured limit is still enforced");
-  assert.equal(isCandidateSafe(best, { cp: 29, mate: null }, 50), false);
-  assert.equal(evaluationSafetyLimit({ cp: 150, mate: null }, 50), 50);
-  assert.equal(isCandidateSafe({ cp: 150, mate: null }, { cp: 100, mate: null }, 50), true);
-  assert.equal(isCandidateSafe({ cp: 150, mate: null }, { cp: 100, mate: null }, 100), true,
-    "the 0.50-pawn boundary is allowed even if configuration requests more");
-  assert.equal(isCandidateSafe({ cp: 150, mate: null }, { cp: 99, mate: null }, 100), false,
-    "a gap greater than 0.50 pawn remains unsafe");
-});
-
-test("PV2 uses only the configured centipawn limit while creative safety keeps WDL checks", () => {
-  const best = { cp: 120, mate: null, wdl: [800, 150, 50] };
-  const underLimitLargeWdlDrop = { cp: 70, mate: null, wdl: [600, 150, 250] };
-  assert.equal(isSecondMoveWithinThreshold(best, underLimitLargeWdlDrop, 100), true,
-    "PV2 remains visible at the 0.50 cp boundary even though WDL falls sharply");
-  assert.equal(isCandidateSafe(best, underLimitLargeWdlDrop, 100), false,
-    "creative candidates retain the existing WDL safety guard");
-  assert.equal(isSecondMoveWithinThreshold(best, { ...underLimitLargeWdlDrop, cp: 70 }, 100), true,
-    "exactly 0.50 pawn is included");
-  assert.equal(isSecondMoveWithinThreshold(best, { ...underLimitLargeWdlDrop, cp: 69 }, 100), false,
-    "more than 0.50 pawn is excluded");
-  assert.equal(isSecondMoveWithinThreshold({ mate: 3, cp: null, wdl: [700, 200, 100] },
-    { mate: 5, cp: null, wdl: [680, 200, 120] }, 100), true,
-    "same-outcome mate scores are checked as mates, never converted into centipawns");
-  assert.equal(isSecondMoveWithinThreshold({ mate: 3, cp: null }, { cp: 10, mate: null }, 100), false,
-    "mixed mate/cp scores without comparable WDL are not shown as a pawn comparison");
-  assert.equal(isSecondMoveWithinThreshold({ mate: 3, cp: null }, { mate: -1, cp: null }, 100), false,
-    "a forced win and forced loss are not presented as a safe pair");
-});
-
-test("WDL reduces the safety allowance when both lines have probabilities", () => {
-  const best = { cp: 80, mate: null, wdl: [500, 300, 200] };
-  const withinGuard = { cp: 50, mate: null, wdl: [450, 300, 250] };
-  const outsideGuard = { cp: 50, mate: null, wdl: [440, 300, 260] };
-  assert.equal(isCandidateSafe(best, withinGuard, 50), true);
-  assert.equal(isCandidateSafe(best, outsideGuard, 50), false);
-  assert.equal(isCandidateSafe(best, { cp: 50, mate: null }, 50), true);
-});
-
-test("rejects bound-only evaluations for creative recommendations", () => {
-  const fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
-  const best = { fen, uci: "e2e4", cp: 30, mate: null, pv: "e2e4 d7d5" };
-  const boundCandidate = { fen, uci: "b1c3", cp: 20, mate: null, bound: "upperbound", pv: "b1c3 d7d5 g1f3" };
-  assert.equal(isCandidateSafe(best, boundCandidate), false);
 });
 
 test("finishes MultiPV from one common completed depth instead of mixing partial depths", () => {
@@ -395,76 +271,6 @@ test("Full engine failure is surfaced without silently switching engines", () =>
     engine.terminate();
     globalThis.Worker = originalWorker;
   }
-});
-
-test("chooses the lowest-ranked safe quiet Stockfish alternative from #3 onward", () => {
-  const lines = completedLines(40, [100, 95, 80, 50]);
-  const selected = selectStockfishAlternative(lines, {
-    expectedPvs: 4, positionId: canonicalPositionId(startFen), fen: startFen
-  });
-  assert.equal(selected.uci, "c2c4");
-  assert.equal(selected.multipv, 4);
-  assert.equal(selected.loss, 50);
-  assert.equal(selected.cp, lines[3].cp);
-  assert.equal(selected.pv, lines[3].pv);
-});
-
-test("selects the most unusual safe candidate in the investigated range, without exceeding safety", () => {
-  const moves = ["e2e4", "d2d4", "g1f3", "c2c4", "b1c3", "g2g3", "e2e3", "d2d3"];
-  const lines = moves.map((uci, index) => ({
-    fen: startFen,
-    positionId: canonicalPositionId(startFen),
-    depth: 32,
-    multipv: index + 1,
-    cp: [40, 35, 34, 32, 30, 27, 24, 20][index],
-    mate: null,
-    wdl: [390, 390, 220],
-    uci,
-    pv: uci + " d7d5",
-    bound: null
-  }));
-  const selected = selectStockfishAlternative(lines, {
-    expectedPvs: lines.length, positionId: canonicalPositionId(startFen), fen: startFen
-  });
-  assert.equal(selected.uci, "d2d3");
-  assert.equal(selected.multipv, 8);
-
-  const unsafeLast = lines.slice(0, 5).map((line, index) => ({
-    ...line, multipv: index + 1, cp: [40, 35, 30, 25, -61][index]
-  }));
-  assert.equal(selectStockfishAlternative(unsafeLast, {
-    expectedPvs: 5, positionId: canonicalPositionId(startFen), fen: startFen
-  }).multipv, 4);
-});
-
-test("mate-ranked alternatives keep mate data and never receive a fabricated cp loss", () => {
-  const lines = completedLines(40).map((line, index) => ({
-    ...line,
-    cp: null,
-    mate: [3, 4, 5, -1][index],
-    wdl: null
-  }));
-  const selected = selectStockfishAlternative(lines, {
-    expectedPvs: 4, positionId: canonicalPositionId(startFen), fen: startFen
-  });
-  assert.equal(selected.uci, "g1f3");
-  assert.equal(selected.mate, 5);
-  assert.equal(selected.loss, Infinity);
-  assert.equal(formatEvaluationDelta(lines[0], selected), "M3 → M5");
-});
-
-test("rejects unsafe lower ranked candidates regardless of tactical or sacrifice motifs", () => {
-  const lines = completedLines(40, [60, 55, -45, -50]);
-  assert.equal(selectStockfishAlternative(lines, { expectedPvs: 4, fen: startFen }), null);
-});
-
-test("does not publish an incomplete, mixed-depth, bound, or foreign-position MultiPV snapshot", () => {
-  const lines = completedLines(40);
-  assert.equal(isCompleteMultiPvSnapshot(lines, 4, canonicalPositionId(startFen), startFen), true);
-  assert.equal(selectStockfishAlternative(lines.slice(0, 3), { expectedPvs: 4, fen: startFen }), null);
-  assert.equal(selectStockfishAlternative(lines.map((line, i) => i === 3 ? { ...line, depth: 39 } : line), { expectedPvs: 4, fen: startFen }), null);
-  assert.equal(selectStockfishAlternative(lines.map((line, i) => i === 2 ? { ...line, bound: "lowerbound" } : line), { expectedPvs: 4, fen: startFen }), null);
-  assert.equal(selectStockfishAlternative(lines.map((line, i) => i === 2 ? { ...line, fen: "4k3/8/8/8/8/8/8/4K3 w - - 0 1" } : line), { expectedPvs: 4, fen: startFen }), null);
 });
 
 test("converts a legal UCI principal variation to SAN", () => {

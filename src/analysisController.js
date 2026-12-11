@@ -1,4 +1,4 @@
-import { canonicalPositionId, isCompleteMultiPvSnapshot, isOrderedMultiPvPrefix, isValidMultiPvPrefix, isValidStockfishLine, selectStockfishAlternative } from "./core.js";
+import { canonicalPositionId, isCompleteMultiPvSnapshot, isOrderedMultiPvPrefix, isValidMultiPvPrefix, isValidStockfishLine } from "./core.js";
 
 const COMPLETE_STATES = new Set(["completed", "manual-stop", "error"]);
 let nextAnalysisId = 0;
@@ -50,8 +50,6 @@ export class AnalysisController {
     this.progressGeneration = null;
     this.progressSnapshot = null;
     this.publishedSnapshot = null;
-    this.creativeStageDepth = 0;
-    this.creativeStageCount = 0;
     this.finalResult = null;
     this.error = null;
     this.manuallyStopped = false;
@@ -125,8 +123,6 @@ export class AnalysisController {
     if (depth > this.progressDepth && lines[0]?.multipv !== 1) return null;
     if (depth > this.progressDepth) {
       this.progressDepth = depth;
-      this.creativeStageDepth = depth;
-      this.creativeStageCount = 0;
     }
     if (newGeneration) {
       this.progressGeneration = generation;
@@ -154,51 +150,30 @@ export class AnalysisController {
     const next = this.makeProgressProjection(prefix, depth, expectedPvs);
     const previous = this.publishedSnapshot;
     const newDepth = !previous || depth > previous.objectiveDepth;
-    const addedSecond = !previous?.second && Boolean(next.second);
-    const earlyCreative = !previous?.creative && Boolean(next.creative) && this.creativeStageCount < 1;
-    const fullPoolCreativeRefinement = Boolean(previous?.creative && next.creative &&
-      previous.creative.uci !== next.creative.uci && prefix.length === expectedPvs &&
-      depth < this.targetDepth && this.creativeStageCount < 2);
-    const previousByRank = new Map((previous?.objectiveDepth === depth ? previous.candidates : [])
+    const previousByRank = new Map((previous?.objectiveDepth === depth ? previous.rootCandidates : [])
       .map((line) => [line.multipv, line]));
     const changedLine = prefix.some((line) => {
       const old = previousByRank.get(line.multipv);
       return !old || old.uci !== line.uci || old.pv !== line.pv || old.cp !== line.cp || old.mate !== line.mate ||
         JSON.stringify(old.wdl) !== JSON.stringify(line.wdl);
     });
-    if (earlyCreative || fullPoolCreativeRefinement) this.creativeStageCount += 1;
-    // Keep the entire previously rendered set when a deeper iteration is only
-    // partially available. Never mix a new-depth best move with old-depth
-    // second/creative arrows.
-    const minimumRanksToReplace = previous?.creative ? 3 : previous?.second ? 2 : 1;
-    if (previous && prefix.length < minimumRanksToReplace) return null;
-    if (newDepth && previous &&
-        ((previous.second && !next.second) || (previous.creative && prefix.length < 3))) return null;
-    if (!newDepth && !changedLine && !addedSecond && !earlyCreative && !fullPoolCreativeRefinement) return null;
+    if (previous && prefix.length < previous.rootCandidates.length) return null;
+    if (newDepth && previous && prefix.length < previous.rootCandidates.length) return null;
+    if (!newDepth && !changedLine) return null;
     this.publishedSnapshot = next;
     return next;
   }
 
   makeProgressProjection(lines, depth, expectedPvs) {
-    const candidates = Object.freeze(lines.map((line) => Object.freeze({ ...line })));
-    const best = candidates[0] || null;
-    const second = candidates[1] || null;
-    const creative = selectStockfishAlternative(candidates, {
-      expectedPvs: candidates.length,
-      positionId: this.positionId,
-      fen: this.fen,
-      maxLoss: Number.isFinite(Number(this.config.maxLoss)) ? Math.min(50, Math.max(0, Number(this.config.maxLoss))) : 50
-    });
+    const rootCandidates = Object.freeze(lines.map((line) => Object.freeze({ ...line })));
     return Object.freeze({
       analysisId: this.analysisId,
       positionId: this.positionId,
       configKey: this.configKey,
       expectedPvs,
       objectiveDepth: depth,
-      best,
-      second,
-      creative: creative ? Object.freeze({ ...creative }) : null,
-      candidates,
+      objectiveBest: rootCandidates[0] || null,
+      rootCandidates,
       complete: false
     });
   }
@@ -210,37 +185,24 @@ export class AnalysisController {
       this.objectiveDepth < this.targetDepth);
     const finalSnapshot = this.objectiveSnapshot;
     if (partial) {
-      if (!this.progressSnapshot?.candidates?.length && !this.progressSnapshot?.length) return false;
-    } else if (reason !== "cloud-cache" && (this.objectiveDepth < this.targetDepth ||
+      if (!this.progressSnapshot?.rootCandidates?.length && !this.progressSnapshot?.length) return false;
+    } else if (this.objectiveDepth < this.targetDepth ||
         !(this.objectiveSnapshotComplete
           ? isCompleteMultiPvSnapshot(finalSnapshot, this.objectiveExpectedPvs, this.positionId, this.fen)
-          : isValidMultiPvPrefix(finalSnapshot, this.objectiveExpectedPvs, this.positionId, this.fen)))) return false;
-    if (reason === "cloud-cache" &&
-        !isCompleteMultiPvSnapshot(finalSnapshot, this.objectiveExpectedPvs, this.positionId, this.fen)) return false;
-    const candidates = partial
-      ? (this.publishedSnapshot?.candidates || this.progressSnapshot?.candidates || this.progressSnapshot || finalSnapshot)
-      : finalSnapshot;
-    const best = candidates[0];
-    const second = candidates[1] || null;
-    const safeAlternative = selectStockfishAlternative(candidates, {
-      expectedPvs: candidates.length,
-      positionId: this.positionId,
-      fen: this.fen,
-      maxLoss: Number.isFinite(Number(this.config.maxLoss)) ? Math.min(50, Math.max(0, Number(this.config.maxLoss))) : 50
-    });
-    const creative = safeAlternative ? Object.freeze({ ...safeAlternative }) : null;
-    const finalDepth = partial ? Number(candidates[0]?.depth || this.progressDepth) : this.objectiveDepth;
+          : isValidMultiPvPrefix(finalSnapshot, this.objectiveExpectedPvs, this.positionId, this.fen))) return false;
+    const rootCandidates = partial
+      ? (this.publishedSnapshot?.rootCandidates || this.progressSnapshot?.rootCandidates || this.progressSnapshot || finalSnapshot)
+      : Object.freeze((finalSnapshot || []).map((line) => Object.freeze({ ...line })));
+    const finalDepth = partial ? Number(rootCandidates[0]?.depth || this.progressDepth) : this.objectiveDepth;
     this.finalResult = Object.freeze({
       analysisId: this.analysisId,
       positionId: this.positionId,
       configKey: this.configKey,
       targetDepth: this.targetDepth,
       objectiveDepth: finalDepth,
-      source: reason === "cloud-cache" ? "lichess-cloud-eval" : "stockfish",
-      best,
-      second,
-      creative,
-      candidates,
+      source: "stockfish",
+      objectiveBest: Array.isArray(rootCandidates) ? rootCandidates[0] : null,
+      rootCandidates,
       complete: !partial,
       completeMultiPv: this.objectiveSnapshotComplete,
       reason,

@@ -295,6 +295,7 @@ export class UciEngine {
     this.worker.postMessage("setoption name MultiPV value " + this.active.multipv);
     this.worker.postMessage("position fen " + this.active.fen);
     const moves = this.active.rootMoves.length ? " searchmoves " + this.active.rootMoves.join(" ") : "";
+    this.onSearchStart?.(Object.freeze({ fen: this.active.fen, multipv: this.active.multipv, depth: this.active.depth }));
     this.worker.postMessage("go depth " + this.active.depth + moves);
     this.resetWatchdog(this.active);
     this.startSearchDeadline(this.active);

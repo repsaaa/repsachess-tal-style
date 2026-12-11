@@ -1,9 +1,7 @@
 import { Chess } from "chess.js";
+import { ANALYSIS_DEPTH_BOUNDARIES, ANALYSIS_RECOMMENDATION_COUNT } from "./analysisConfig.js";
 import {
   canonicalPositionId,
-  MAX_WDL_EXPECTED_SCORE_LOSS,
-  isCandidateSafe,
-  isSecondMoveWithinThreshold,
   isCompleteMultiPvSnapshot,
   isOrderedMultiPvPrefix,
   isValidStockfishLine,
@@ -11,7 +9,7 @@ import {
   getTerminalPositionOutcome
 } from "./core.js";
 
-export const ANALYSIS_DEPTH_BOUNDARIES = Object.freeze([2, 4, 6, 8, 10]);
+export { ANALYSIS_DEPTH_BOUNDARIES } from "./analysisConfig.js";
 export const ANALYSIS_SEQUENCE_TIMEOUT_MS = 10 * 60 * 1000;
 const ENGINE_VERSION = "Stockfish 19 Full";
 
@@ -25,7 +23,8 @@ function exactFenLine(line, fen) {
 
 function validSnapshot(lines, expected, fen, depth) {
   if (!Array.isArray(lines) || lines.length !== expected || !expected ||
-      lines.some((line) => line.depth !== depth || !exactFenLine(line, fen))) return false;
+      lines.some((line) => line.depth !== depth || !exactFenLine(line, fen)) ||
+      new Set(lines.map((line) => line.uci)).size !== lines.length) return false;
   const positionId = canonicalPositionId(fen);
   return isCompleteMultiPvSnapshot(lines, expected, positionId, fen) && isOrderedMultiPvPrefix(lines);
 }
@@ -36,7 +35,7 @@ function validScoreLine(line, fen, depth) {
 }
 
 /** Child search scores are from the opponent-to-move perspective. Convert once
- * to the root mover's perspective before ranking and threshold checks. */
+ * to the root mover's perspective before ranking. */
 export function rootMoverScoreFromChild(line) {
   if (!line) return null;
   const hasCp = typeof line.cp === "number" || (typeof line.cp === "string" && line.cp.trim() !== "");
@@ -89,74 +88,31 @@ export function compareRootMoverScores(a, b) {
   return rightCp - leftCp;
 }
 
-function candidateIsSafe(best, candidate, maxLoss) {
-  const bestClass = scoreClass(best);
-  const candidateClass = scoreClass(candidate);
-  if (candidateClass > bestClass) return true;
-  if (candidateClass < bestClass) return false;
-  if (bestClass !== 2) {
-    if (best.mate == null || candidate.mate == null) return best.outcome === candidate.outcome;
-    return isCandidateSafe(best, candidate, maxLoss);
-  }
-  const bestCp = best.outcome === "draw" ? 0 : Number(best.cp);
-  const candidateCp = candidate.outcome === "draw" ? 0 : Number(candidate.cp);
-  const loss = Math.max(0, bestCp - candidateCp);
-  if (!Number.isFinite(loss) || loss > maxLoss) return false;
-  if (best.outcome === "draw" || candidate.outcome === "draw") {
-    const exactExpected = (score) => score.outcome === "draw" ? 0.5 : score.outcome === "win" ? 1 : score.outcome === "loss" ? 0 : null;
-    const scoreExpected = (score) => {
-      const exact = exactExpected(score);
-      if (exact !== null) return exact;
-      if (!Array.isArray(score.wdl) || score.wdl.length !== 3) return null;
-      const [wins, draws, losses] = score.wdl.map(Number);
-      const total = wins + draws + losses;
-      return total > 0 && [wins, draws, losses].every((value) => Number.isFinite(value) && value >= 0)
-        ? (wins + draws / 2) / total : null;
-    };
-    const bestExpected = scoreExpected(best);
-    const candidateExpected = scoreExpected(candidate);
-    return bestExpected !== null && candidateExpected !== null &&
-      bestExpected - candidateExpected <= MAX_WDL_EXPECTED_SCORE_LOSS + 1e-9;
-  }
-  return isCandidateSafe(best, candidate, maxLoss);
-}
-
-export function secondCandidateIsSafe(best, candidate, maxLoss) {
-  // Ordinary PV1/PV2 scores use the configured cp boundary only. A mate or
-  // terminal result has no cp value, so require a safe comparable outcome.
-  if (best?.mate == null && candidate?.mate == null && !best?.terminal && !candidate?.terminal &&
-      best?.outcome == null && candidate?.outcome == null) {
-    return isSecondMoveWithinThreshold(best, candidate, maxLoss);
-  }
-  return candidateIsSafe(best, candidate, maxLoss);
-}
-
 /** Rank the checked root-MultiPV candidate pool using the same child-FEN
- * evaluations displayed on cards. This is a ranking among checked candidates,
- * not a proof over all legal moves. */
-export function rankEvaluatedCandidates(candidates, maxLoss = 50) {
+ * evaluations displayed on cards. `multipv` remains the root search rank;
+ * `recommendationRank` identifies the final child-score order. This is a
+ * ranking among checked candidates, not a proof over all legal moves. */
+export function rankEvaluatedCandidates(candidates) {
   const evaluated = (candidates || []).map((candidate) => {
     const comparisonScore = evaluationScore(candidate);
     return comparisonScore ? { ...candidate, comparisonScore } : null;
   }).filter(Boolean);
-  if (!evaluated.length) return { rankedCandidates: [], best: null, second: null, creative: null, comparable: true };
+  if (!evaluated.length) return { rankedCandidates: [], comparable: true };
   let comparable = true;
   for (let i = 0; i < evaluated.length && comparable; i += 1) {
     for (let j = i + 1; j < evaluated.length; j += 1) {
       if (compareRootMoverScores(evaluated[i], evaluated[j]) === null) { comparable = false; break; }
     }
   }
-  if (!comparable) return { rankedCandidates: [], best: null, second: null, creative: null, comparable: false };
+  if (!comparable) return { rankedCandidates: [], comparable: false };
   const rankedCandidates = evaluated.slice().sort((a, b) => compareRootMoverScores(a, b) ||
     (Number(a.multipv) - Number(b.multipv)) || String(a.uci).localeCompare(String(b.uci)));
-  const best = rankedCandidates[0] || null;
-  const candidateSecond = rankedCandidates[1] || null;
-  const secondSafe = candidateSecond && secondCandidateIsSafe(best.comparisonScore, candidateSecond.comparisonScore, maxLoss);
-  const second = secondSafe ? candidateSecond : null;
-  const creative = best ? rankedCandidates.slice(2)
-    .filter((candidate) => candidateIsSafe(best.comparisonScore, candidate.comparisonScore, maxLoss))
-    .at(-1) || null : null;
-  return { rankedCandidates, best, second, creative, comparable: true };
+  const rankedRecommendations = rankedCandidates.map((candidate, index) => Object.freeze({
+    ...candidate,
+    rootMultiPvRank: candidate.multipv,
+    recommendationRank: index + 1
+  }));
+  return { rankedCandidates: rankedRecommendations, comparable: true };
 }
 
 /**
@@ -165,12 +121,11 @@ export function rankEvaluatedCandidates(candidates, maxLoss = 50) {
  * has called onComplete.
  */
 export class ProgressiveAnalysisRunner {
-  constructor({ engine, evaluationCache = null, makeSnapshot = null, selectCandidates = () => null, onStage = () => {}, onFinal = () => {}, onError = () => {}, onTimeout = () => {}, onIncomplete = () => {}, analysisTimeoutMs = ANALYSIS_SEQUENCE_TIMEOUT_MS } = {}) {
+  constructor({ engine, evaluationCache = null, makeSnapshot = null, onStage = () => {}, onFinal = () => {}, onError = () => {}, onTimeout = () => {}, onIncomplete = () => {}, analysisTimeoutMs = ANALYSIS_SEQUENCE_TIMEOUT_MS } = {}) {
     if (!engine || typeof engine.requestAnalysis !== "function") throw new TypeError("A UciEngine instance is required.");
     this.engine = engine;
     this.evaluationCache = evaluationCache || new Map();
     this.makeSnapshot = makeSnapshot;
-    this.selectCandidates = selectCandidates;
     this.onStage = onStage;
     this.onFinal = onFinal;
     this.onError = onError;
@@ -181,9 +136,18 @@ export class ProgressiveAnalysisRunner {
     this.active = null;
   }
 
-  start({ fen, multipv, analysisId, configKey, historyFens = [], isCurrent = () => true } = {}) {
+  start({ fen, multipv, depths = ANALYSIS_DEPTH_BOUNDARIES, analysisId, configKey, historyFens = [], isCurrent = () => true } = {}) {
     this.cancel();
     const token = { generation: ++this.generation, fen, analysisId, configKey, historyFens: [...historyFens], isCurrent, cancelled: false, lastPublished: null };
+    const stageDepths = Array.isArray(depths) ? [...depths] : [...ANALYSIS_DEPTH_BOUNDARIES];
+    if (!stageDepths.length || stageDepths.some((depth, index) => !Number.isInteger(depth) || depth < 1 ||
+        (index > 0 && depth <= stageDepths[index - 1]))) {
+      this.active = token;
+      this.fail(token, "Invalid Stockfish depth boundaries.");
+      return token.generation;
+    }
+    token.depths = stageDepths;
+    token.targetDepth = stageDepths.at(-1);
     this.active = token;
     token.sequenceTimer = setTimeout(() => this.expireSequence(token), this.analysisTimeoutMs);
     token.sequenceTimer?.unref?.();
@@ -194,7 +158,8 @@ export class ProgressiveAnalysisRunner {
     }
     token.fen = game.fen();
     token.positionId = canonicalPositionId(token.fen);
-    token.expectedPvs = Math.max(1, Math.min(Math.floor(Number(multipv) || 1), game.moves().length || 1));
+    const requestedPvs = Math.max(1, Math.floor(Number(multipv) || ANALYSIS_RECOMMENDATION_COUNT));
+    token.expectedPvs = Math.min(ANALYSIS_RECOMMENDATION_COUNT, requestedPvs, game.moves().length || 1);
     token.stageIndex = 0;
     this.runRootStage(token);
     return token.generation;
@@ -255,7 +220,7 @@ export class ProgressiveAnalysisRunner {
 
   runRootStage(token) {
     if (!this.isLive(token)) return;
-    const depth = ANALYSIS_DEPTH_BOUNDARIES[token.stageIndex];
+    const depth = token.depths[token.stageIndex];
     this.engine.requestAnalysis({
       fen: token.fen,
       multipv: token.expectedPvs,
@@ -263,7 +228,7 @@ export class ProgressiveAnalysisRunner {
       onComplete: (lines, details = {}) => {
         if (!this.isLive(token)) return;
         if (details.partial || !validSnapshot(lines, token.expectedPvs, token.fen, depth)) {
-          const final = token.stageIndex === ANALYSIS_DEPTH_BOUNDARIES.length - 1;
+          const final = token.stageIndex === token.depths.length - 1;
           this.onIncomplete({ depth, final, previous: token.lastPublished, analysisId: token.analysisId });
           if (final) { this.active = null; this.clearSequenceDeadline(token); }
           else {
@@ -272,7 +237,7 @@ export class ProgressiveAnalysisRunner {
           }
           return;
         }
-        this.prepareStage(token, depth, lines, token.stageIndex === ANALYSIS_DEPTH_BOUNDARIES.length - 1);
+        this.prepareStage(token, depth, lines, token.stageIndex === token.depths.length - 1);
       },
       onError: (message) => this.fail(token, message || "Stockfish root search failed."),
       onTimeout: (message) => {
@@ -294,16 +259,14 @@ export class ProgressiveAnalysisRunner {
         analysisId: token.analysisId,
         configKey: token.configKey,
         objectiveDepth: depth,
-        candidates: rootLines,
-        best: rootLines[0] || null,
-        second: rootLines[1] || null,
-        creative: rootLines[2] || null
+        rootCandidates: rootLines,
+        objectiveBest: rootLines[0] || null
       };
     } catch (error) {
       this.fail(token, error?.message || `Could not build the analysis projection at depth ${depth}.`);
       return;
     }
-    if (!projected || !Array.isArray(projected.candidates)) {
+    if (!projected || !Array.isArray(projected.rootCandidates)) {
       this.fail(token, `No valid analysis projection is available at depth ${depth}.`);
       return;
     }
@@ -316,17 +279,14 @@ export class ProgressiveAnalysisRunner {
       analysisId: token.analysisId,
       configKey: token.configKey,
       objectiveDepth: depth,
-      candidates: projected.candidates.map((line) => {
+      candidates: projected.rootCandidates.map((line) => {
         const source = rootByIdentity.get(identity(line));
         return source ? { ...source, afterMoveEvaluation: null, afterMoveStatus: "pending" } : null;
       }).filter(Boolean)
     };
     const byIdentity = new Map(rootSnapshot.candidates.map((line) => [identity(line), line]));
-    const requested = this.selectCandidates(projected);
-    const selectedCandidates = Array.isArray(requested) ? requested
-      : Array.isArray(requested?.candidates) ? requested.candidates : null;
-    const candidates = (selectedCandidates || [projected.best, projected.second, projected.creative])
-      .filter(Boolean).map((line) => byIdentity.get(identity(line))).filter(Boolean);
+    const candidates = rootSnapshot.candidates.filter(Boolean)
+      .map((line) => byIdentity.get(identity(line))).filter(Boolean);
     const uniqueUci = new Set();
     const queue = [];
     for (const candidate of candidates) {
@@ -334,28 +294,33 @@ export class ProgressiveAnalysisRunner {
       uniqueUci.add(candidate.uci);
       queue.push(candidate);
     }
-    const maxLoss = Number.isFinite(Number(requested?.maxLoss)) ? Number(requested.maxLoss) : 50;
     const finish = () => {
       if (!this.isLive(token)) return;
-      const ranked = rankEvaluatedCandidates(rootSnapshot.candidates, maxLoss);
+      const ranked = rankEvaluatedCandidates(rootSnapshot.candidates);
       const rankedById = new Map(ranked.rankedCandidates.map((line) => [identity(line), line]));
       const candidatesWithScores = rootSnapshot.candidates.map((line) => {
         const evaluated = rankedById.get(identity(line));
         return Object.freeze(evaluated || line);
       });
       const byId = new Map(candidatesWithScores.map((line) => [identity(line), line]));
+      const rankedCandidates = ranked.rankedCandidates.map((line) => byId.get(identity(line))).filter(Boolean);
+      const { rootCandidates: _projectionRootCandidates,
+        rankedCandidates: _projectionRankedCandidates, ...projectionMetadata } = projected;
       const snapshot = Object.freeze({
-        ...rootSnapshot,
-        candidates: Object.freeze(candidatesWithScores),
-        objectiveBest: projected.best || rootSnapshot.candidates[0] || null,
-        best: ranked.best ? byId.get(identity(ranked.best)) || null : null,
-        second: ranked.second ? byId.get(identity(ranked.second)) || null : null,
-        creative: ranked.creative ? byId.get(identity(ranked.creative)) || null : null,
-        rankedCandidates: Object.freeze(ranked.rankedCandidates.map((line) => byId.get(identity(line))).filter(Boolean)),
+        ...projectionMetadata,
+        source: "stockfish",
+        fen: token.fen,
+        positionId: token.positionId,
+        analysisId: token.analysisId,
+        configKey: token.configKey,
+        objectiveDepth: depth,
+        objectiveBest: candidatesWithScores.find((line) => line.multipv === 1) || null,
+        rootCandidates: Object.freeze(candidatesWithScores),
+        rankedCandidates: Object.freeze(rankedCandidates),
         rankingBasis: "post-move-stockfish",
-      rankingComplete: queue.length === rootSnapshot.candidates.length && ranked.rankedCandidates.length === rootSnapshot.candidates.length,
+        rankingComplete: queue.length === rootSnapshot.candidates.length && rankedCandidates.length === rootSnapshot.candidates.length,
         rankingComparable: ranked.comparable,
-        rankingCount: ranked.rankedCandidates.length,
+        rankingCount: rankedCandidates.length,
         rankingPoolSize: rootSnapshot.candidates.length
       });
       const payload = Object.freeze({ snapshot, depth, final, rootLines: Object.freeze(rootLines.slice()), analysisId: token.analysisId, configKey: token.configKey });
