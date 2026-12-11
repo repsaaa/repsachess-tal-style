@@ -22,17 +22,17 @@ function assertCollinearWithCenterAxis(uci, flipped) {
   assert.ok((b.x - line.x2) * moveX + (b.y - line.y2) * moveY > 0, "line ends before the destination center");
 }
 
-test("all five arrow routes stay centered before and after a board flip", () => {
+test("the three displayed arrow routes stay centered before and after a board flip", () => {
   for (const move of ["e2e4", "b1c3", "e1g1", "a7a8q", "h2h1n"]) {
     assertCollinearWithCenterAxis(move, false);
     assertCollinearWithCenterAxis(move, true);
   }
 });
 
-test("coincident and crossing arrow paths keep consistent layers with blue rendered last", () => {
+test("only three arrow geometries are calculated and blue remains the top layer", () => {
   const routes = [1, 2, 3, 4, 5].map((recommendationRank) => ({ recommendationRank, uci: "a7a8q" }));
-  assert.deepEqual(arrowsInRenderOrder(routes).map(({ recommendationRank }) => recommendationRank), [5, 4, 3, 2, 1]);
-  assert.deepEqual(arrowsInRenderOrder(routes).map(({ uci }) => uci), routes.map(({ uci }) => uci));
+  assert.deepEqual(arrowsInRenderOrder(routes).map(({ recommendationRank }) => recommendationRank), [3, 2, 1]);
+  assert.equal(arrowsInRenderOrder(routes).length, 3);
   assert.equal(arrowSegment("invalid", false), null);
 });
 
@@ -42,11 +42,11 @@ test("only overlapping routes receive a small local lane; unrelated routes stay 
     { recommendationRank: 2, uci: "d2d4" }
   ]);
   assert.ok(ordinary.every((candidate) => candidate.arrowLaneOffset === 0));
-  const promotions = arrowsInRenderOrder(["q", "r", "b", "n"].map((piece, index) => ({
+  const promotions = arrowsInRenderOrder(["q", "r", "b"].map((piece, index) => ({
     recommendationRank: index + 1, uci: "a7a8" + piece
   }))).sort((a, b) => a.recommendationRank - b.recommendationRank);
   const segments = promotions.map((candidate) => arrowSegment(candidate.uci, false, 0.16, 0.20, candidate.arrowLaneOffset));
-  assert.equal(new Set(segments.map((segment) => `${segment.x1},${segment.y1},${segment.x2},${segment.y2}`)).size, 4,
+  assert.equal(new Set(segments.map((segment) => `${segment.x1},${segment.y1},${segment.x2},${segment.y2}`)).size, 3,
     "coincident promotion routes get distinct local lanes");
   for (const segment of segments) {
     const dx = segment.x2 - segment.x1;
@@ -57,15 +57,15 @@ test("only overlapping routes receive a small local lane; unrelated routes stay 
 
 test("partially overlapping e2e4 and e2e3 arrows separate locally in either board orientation", () => {
   for (const flipped of [false, true]) {
-    const [longBlue, shortOrange] = arrowsInRenderOrder([
+    const [longBlue, shortGray] = arrowsInRenderOrder([
       { recommendationRank: 1, uci: "e2e4" },
       { recommendationRank: 2, uci: "e2e3" }
     ]).sort((a, b) => a.recommendationRank - b.recommendationRank);
     assert.equal(longBlue.arrowLaneOffset, 0, "the top-ranked blue arrow remains on the square-center axis");
-    assert.notEqual(shortOrange.arrowLaneOffset, 0, "the shorter overlapping arrow gets a local lane");
+    assert.notEqual(shortGray.arrowLaneOffset, 0, "the shorter overlapping arrow gets a local lane");
 
     const blueSegment = arrowSegment(longBlue.uci, flipped, 0.16, 0.20, longBlue.arrowLaneOffset);
-    const orangeSegment = arrowSegment(shortOrange.uci, flipped, 0.16, 0.20, shortOrange.arrowLaneOffset);
+    const orangeSegment = arrowSegment(shortGray.uci, flipped, 0.16, 0.20, shortGray.arrowLaneOffset);
     const dx = blueSegment.x2 - blueSegment.x1;
     const dy = blueSegment.y2 - blueSegment.y1;
     const separation = Math.abs(dx * (orangeSegment.y1 - blueSegment.y1) - dy * (orangeSegment.x1 - blueSegment.x1)) / Math.hypot(dx, dy);

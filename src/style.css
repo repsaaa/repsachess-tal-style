@@ -13,10 +13,7 @@
   --quiet: #737b87;
   --blue: #4ba5ff;
   --rank-1: #3498FF;
-  --rank-2: #35C98A;
-  --rank-3: #F5C542;
-  --rank-4: #F09248;
-  --rank-5: #A6ADB7;
+  --rank-neutral: #A6ADB7;
 }
 
 * { box-sizing: border-box; }
@@ -85,18 +82,9 @@ button { color: inherit; }
 .dark-square .coordinate { color: #eef0f4; }
 .arrow-overlay { position: absolute; inset: 0; z-index: 2; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
 .move-arrow { fill: none; stroke-width: .09; stroke-linecap: round; stroke-dasharray: none; opacity: .96; }
-.move-arrow.arrow-rank-1 { stroke: var(--rank-1); }
-.move-arrow.arrow-rank-2 { stroke: var(--rank-2); }
-.move-arrow.arrow-rank-3 { stroke: var(--rank-3); }
-.move-arrow.arrow-rank-4 { stroke: var(--rank-4); }
-.move-arrow.arrow-rank-5 { stroke: var(--rank-5); }
-.rank-marker { fill: currentColor; }
-.rank-marker path { fill: currentColor; }
-.rank-marker.rank-1, .rank-marker.rank-marker-1, .rank-marker.arrow-rank-1, .rank-marker[data-rank="1"], #rank-marker-1 { color: var(--rank-1); }
-.rank-marker.rank-2, .rank-marker.rank-marker-2, .rank-marker.arrow-rank-2, .rank-marker[data-rank="2"], #rank-marker-2 { color: var(--rank-2); }
-.rank-marker.rank-3, .rank-marker.rank-marker-3, .rank-marker.arrow-rank-3, .rank-marker[data-rank="3"], #rank-marker-3 { color: var(--rank-3); }
-.rank-marker.rank-4, .rank-marker.rank-marker-4, .rank-marker.arrow-rank-4, .rank-marker[data-rank="4"], #rank-marker-4 { color: var(--rank-4); }
-.rank-marker.rank-5, .rank-marker.rank-marker-5, .rank-marker.arrow-rank-5, .rank-marker[data-rank="5"], #rank-marker-5 { color: var(--rank-5); }
+.move-arrow.arrow-rank-1 { stroke: var(--rank-1); stroke-width: .12; }
+.move-arrow.arrow-rank-2 { stroke: var(--rank-neutral); stroke-width: .12; }
+.move-arrow.arrow-rank-3 { stroke: var(--rank-neutral); stroke-width: .09; }
 .evaluation-column { position: relative; min-height: 0; align-self: stretch; }
 .evaluation-bar { position: absolute; top: 5px; right: 4px; bottom: 5px; width: 16px; overflow: hidden; border: 1px solid #8e98a6; border-radius: 7px; background: #343942; }
 .eval-white-fill { position: absolute; left: 0; width: 100%; background: linear-gradient(0deg,#e1e4e9,#f7f8fa); transition: height .16s ease-out; }
@@ -129,18 +117,11 @@ button { color: inherit; }
 .analysis-column { display: grid; gap: 10px; }
 .recommendation-item { display: grid; grid-template-columns: 1fr auto; gap: 4px 9px; padding: 12px 0; border-bottom: 1px solid var(--line); }
 .recommendation-item[data-rank="1"] { --rank-color: var(--rank-1); }
-.recommendation-item[data-rank="2"] { --rank-color: var(--rank-2); }
-.recommendation-item[data-rank="3"] { --rank-color: var(--rank-3); }
-.recommendation-item[data-rank="4"] { --rank-color: var(--rank-4); }
-.recommendation-item[data-rank="5"] { --rank-color: var(--rank-5); }
+.recommendation-item[data-rank]:not([data-rank="1"]) { --rank-color: var(--rank-neutral); }
 .recommendation-item[data-rank] { padding-left: 8px; border-left: 3px solid var(--rank-color); }
 .recommendation-label { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 11px; }
 .recommendation-rank-dot { width: 9px; height: 9px; display: inline-block; flex: 0 0 9px; border-radius: 50%; background: var(--rank-color); box-shadow: 0 0 0 1px #0e1116aa; }
 .recommendation-item[data-rank="1"] .recommendation-rank-dot { --rank-color: var(--rank-1); }
-.recommendation-item[data-rank="2"] .recommendation-rank-dot { --rank-color: var(--rank-2); }
-.recommendation-item[data-rank="3"] .recommendation-rank-dot { --rank-color: var(--rank-3); }
-.recommendation-item[data-rank="4"] .recommendation-rank-dot { --rank-color: var(--rank-4); }
-.recommendation-item[data-rank="5"] .recommendation-rank-dot { --rank-color: var(--rank-5); }
 .recommendation-move { grid-column: 2; grid-row: 1 / span 2; align-self: center; color: var(--text); font: 600 21px ui-monospace, monospace; }
 .recommendation-item[data-rank] .recommendation-move { color: var(--rank-color); }
 .recommendation-eval { grid-column: 1; color: var(--muted); font: 10px ui-monospace, monospace; }

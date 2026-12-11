@@ -123,6 +123,7 @@ try {
         fromSearchMs: mark("first-visible-recommendations-depth-3") === null || mark("search-start") === null
           ? null : Math.round(mark("first-visible-recommendations-depth-3") - mark("search-start")),
         recommendationCount: recommendations.length,
+        arrowCount: document.querySelectorAll(".move-arrow.arrow-rank-1, .move-arrow.arrow-rank-2, .move-arrow.arrow-rank-3").length,
         recommendations
       };
     })).catch(() => null);
@@ -179,7 +180,8 @@ try {
           text: element.textContent?.trim() || ""
         })),
         recommendationCount: document.querySelectorAll(".recommendation-item[data-rank]").length,
-        rankArrowCount: document.querySelectorAll(".move-arrow.arrow-rank-1, .move-arrow.arrow-rank-2, .move-arrow.arrow-rank-3, .move-arrow.arrow-rank-4, .move-arrow.arrow-rank-5").length
+        rankArrowCount: document.querySelectorAll(".move-arrow.arrow-rank-1, .move-arrow.arrow-rank-2, .move-arrow.arrow-rank-3").length,
+        visibleArrowLimit: 3
       };
     }, ANALYSIS_TARGET_DEPTH);
     return {

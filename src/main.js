@@ -17,7 +17,7 @@ import { UciEngine } from "./uciEngine.js";
 import { AnalysisController, retainStrongerSnapshot } from "./analysisController.js";
 import { ProgressiveAnalysisRunner } from "./depthAnalysisRunner.js";
 import { ANALYSIS_ENGINE_PROFILE, ANALYSIS_DEPTH_BOUNDARIES, ANALYSIS_TARGET_DEPTH, ANALYSIS_RECOMMENDATION_COUNT, createAnalysisConfig } from "./analysisConfig.js";
-import { arrowSegment, arrowsInRenderOrder } from "./arrowGeometry.js";
+import { arrowSegment, arrowsInRenderOrder, MAX_DISPLAYED_ARROWS } from "./arrowGeometry.js";
 import { analysisWaitState, shouldApplyEngineReadyProgress } from "./analysisStatus.js";
 import { activatePwaUpdate, androidVersionFromUserAgent, inspectAndroidApkUpdate, inspectPwaUpdate } from "./pwaUpdates.js";
 import { eraseEditorPiece, moveEditorPiece, placeEditorPiece, rememberEditorChange, restoreEditorHistory, setEditorTurn } from "./editor.js";
@@ -298,9 +298,11 @@ function arrowSvgContent() {
     );
   };
   for (const candidate of arrowsInRenderOrder(candidates)) add(candidate);
-  return '<defs>' + Array.from({ length: ANALYSIS_RECOMMENDATION_COUNT }, (_, index) => {
+  return '<defs>' + Array.from({ length: MAX_DISPLAYED_ARROWS }, (_, index) => {
     const rank = index + 1;
-    return '<marker id="rank-marker-' + rank + '" markerWidth="0.18" markerHeight="0.18" refX="0.13" refY="0.09" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L0.18,0.09 L0,0.18 z" fill="var(--rank-' + rank + ')"/></marker>';
+    const size = rank < 3 ? 0.24 : 0.18;
+    const half = size / 2;
+    return '<marker id="rank-marker-' + rank + '" markerWidth="' + size + '" markerHeight="' + size + '" refX="' + (size * 0.84) + '" refY="' + half + '" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L' + size + ',' + half + ' L0,' + size + ' z" fill="' + (rank === 1 ? "var(--rank-1)" : "var(--rank-neutral)") + '"/></marker>';
   }).join("") + '</defs>' +
     arrows.join("");
 }

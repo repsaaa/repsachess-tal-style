@@ -1,4 +1,5 @@
 const SQUARE_RE = /^[a-h][1-8][a-h][1-8][qrbn]?$/i;
+export const MAX_DISPLAYED_ARROWS = 3;
 
 /** Return a trimmed SVG segment that remains exactly on the square-center axis. */
 export function arrowSegment(uci, flipped = false, trimStart = 0.16, trimEnd = 0.20, laneOffset = 0) {
@@ -58,7 +59,9 @@ function routesOverlap(first, second) {
 
 /** Locally offset only candidate routes whose centerlines share a non-zero segment. */
 export function arrowsInRenderOrder(candidates) {
-  const list = (Array.isArray(candidates) ? candidates : []).slice();
+  const list = (Array.isArray(candidates) ? candidates : [])
+    .filter((candidate) => Number(candidate?.recommendationRank) <= MAX_DISPLAYED_ARROWS)
+    .slice(0, MAX_DISPLAYED_ARROWS);
   const offsets = new Map();
   const routes = list.map(routeFor);
   const groups = [];
