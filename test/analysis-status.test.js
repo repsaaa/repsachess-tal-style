@@ -71,7 +71,7 @@ test("completed result has no pending best-evaluation placeholder", () => {
   assert.equal(missingBestEvaluationText(waitState), "Оценка после хода недоступна");
 });
 
-test("partial results report the v0.2.37 depth target", () => {
+test("partial results report the configured depth target", () => {
   assert.match(analysisWaitState({ result: { partial: true, reason: "incomplete-multipv" } }).text, /12 ply/);
   assert.match(analysisWaitState({ result: { partial: true, reason: "depth-limit" } }).text, /12 ply/);
 });

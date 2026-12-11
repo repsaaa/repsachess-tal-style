@@ -110,6 +110,19 @@ export function positionEvaluationForNode(node, currentFen, config = {}) {
   } catch { return null; }
 }
 
+/** Preserve an exact played-line forecast when an existing history branch is replayed.
+ * A fresh root snapshot may not exist yet, so null/invalid/equal-depth replacements
+ * must not erase the still-valid child-position search. */
+export function retainCompatiblePlayedMoveEvaluation(node, incoming, currentFen, config = {}) {
+  const saved = positionEvaluationForNode(node, currentFen, config);
+  const proposed = incoming
+    ? positionEvaluationForNode({ ...node, postMoveEvaluation: incoming }, currentFen, config)
+    : null;
+  if (!saved) return proposed;
+  if (!proposed || Number(proposed.depth) <= Number(saved.depth)) return saved;
+  return proposed;
+}
+
 /** Keep the played-line forecast until a strictly deeper Stockfish search of this exact FEN/config exists. */
 export function evaluationForCurrentPosition(node, currentFen, config = {}, searchResult = null) {
   let turn = "w";

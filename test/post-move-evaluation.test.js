@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { Chess } from "chess.js";
 import { START_FEN, canonicalPositionId, evaluationBarFill, formatWhitePerspectiveEvaluation, getTerminalPositionOutcome, positionAfterUci } from "../src/core.js";
 import { capturePlayedMoveEvaluation, evaluationForCurrentPosition, finalizeUnavailablePostMoveEvaluations,
-  evaluationStatusText, positionEvaluationForNode, terminalPositionEvaluation } from "../src/postMoveEvaluation.js";
+  evaluationStatusText, positionEvaluationForNode, retainCompatiblePlayedMoveEvaluation, terminalPositionEvaluation } from "../src/postMoveEvaluation.js";
 
 const CONFIG = { profile: "progressive", depth: 10, maxLoss: 50, engine: "full" };
 const CONFIG_KEY = JSON.stringify(CONFIG);
@@ -233,6 +233,40 @@ test("sibling branches keep separate child evaluations and missing branch data s
   const unhinted = makeNode(otherFen, root, "c2c4", null);
   assert.equal(positionEvaluationForNode(hinted, bestFen, CONFIG).line.cp, 70);
   assert.equal(positionEvaluationForNode(unhinted, otherFen, CONFIG), null);
+});
+
+test("replaying a saved depth-12 branch before the new analysis completes retains its compatible forecast", () => {
+  const snapshot = makeSnapshot(START_FEN);
+  const selected = snapshot.rankedCandidates[0];
+  const afterFen = positionAfterUci(START_FEN, selected.uci);
+  const depth12 = evaluatedChild(START_FEN, selected.uci, -23, [650, 240, 110], null, 12);
+  selected.depth = 12;
+  selected.afterMoveEvaluation = depth12;
+  snapshot.objectiveDepth = 12;
+  snapshot.rootCandidates[0].depth = 12;
+  snapshot.rootCandidates[0].afterMoveEvaluation = depth12;
+  const saved = capturePlayedMoveEvaluation(snapshot, START_FEN, selected.uci, afterFen, CONFIG);
+  assert.ok(saved);
+  const root = { fen: START_FEN };
+  const child = makeNode(afterFen, root, selected.uci, saved);
+
+  // Equivalent to: go back, replay the existing SAN branch before new root MultiPV is complete.
+  assert.equal(retainCompatiblePlayedMoveEvaluation(child, null, afterFen, CONFIG), saved);
+  assert.equal(child.postMoveEvaluation.line.cp, -23);
+  assert.deepEqual(child.postMoveEvaluation.line.wdl, [650, 240, 110]);
+
+  const deeper = evaluatedChild(START_FEN, selected.uci, -18, [680, 220, 100], null, 13);
+  assert.equal(retainCompatiblePlayedMoveEvaluation(child, deeper, afterFen, CONFIG).line.cp, -18,
+    "only a validated strictly deeper result replaces the saved score");
+  const equalDepth = evaluatedChild(START_FEN, selected.uci, -20, [670, 230, 100], null, 12);
+  assert.equal(retainCompatiblePlayedMoveEvaluation(child, equalDepth, afterFen, CONFIG), saved,
+    "an equal-depth rerun cannot move a previously published branch forecast");
+  const shallower = evaluatedChild(START_FEN, selected.uci, -10, [700, 200, 100], null, 11);
+  assert.equal(retainCompatiblePlayedMoveEvaluation(child, shallower, afterFen, CONFIG), saved,
+    "a shallower result cannot replace the saved depth-12 evaluation");
+  assert.equal(retainCompatiblePlayedMoveEvaluation(child, { ...deeper, configKey: "stale" }, afterFen, CONFIG), saved);
+  assert.equal(retainCompatiblePlayedMoveEvaluation(child, { ...deeper, uci: "d2d4" }, afterFen, CONFIG), saved);
+  assert.equal(retainCompatiblePlayedMoveEvaluation(child, deeper, positionAfterUci(START_FEN, "d2d4"), CONFIG), null);
 });
 
 test("interrupted analysis closes pending child scores as unavailable and keeps candidate roles aligned", () => {

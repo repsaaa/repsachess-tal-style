@@ -299,6 +299,20 @@ try {
     const newBestSan = await page.locator('.recommendation-item[data-rank="1"] .recommendation-move').innerText();
     const newRootFen = (await workerInfo(page)).go.filter((job) => job.multipv === 5).at(-1).fen;
     assert.ok(new Chess(newRootFen).moves().includes(newBestSan), "new recommendations are legal moves from the new current FEN");
+
+    const beforeBack = await workerInfo(page);
+    await page.locator('[data-action="back"]').click();
+    await page.waitForFunction(({ count, rootFen }) => {
+      const jobs = window.__fakeStockfish.workers.at(-1)?.go || [];
+      return jobs.length > count && jobs.at(-1).fen === rootFen;
+    }, { count: beforeBack.go.length, rootFen: beforeMove.go.find((job) => job.multipv === 5).fen });
+    const beforeReplay = await workerInfo(page);
+    await page.locator(`.board-grid [data-square="${uci.slice(0, 2)}"]`).click();
+    await page.locator(`.board-grid [data-square="${uci.slice(2, 4)}"]`).click();
+    await page.waitForFunction((count) => window.__fakeStockfish.workers.at(-1).go.length > count,
+      beforeReplay.go.length);
+    assert.equal(await page.locator("#eval-value").innerText(), "+0.77",
+      "replaying the existing depth-12 branch before its new root analysis completes preserves its saved child forecast");
     await context.close();
   }
 

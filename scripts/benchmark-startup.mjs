@@ -108,6 +108,8 @@ try {
       }));
       return {
         atMs: mark("first-visible-five-recommendations"),
+        fromPageLoadMs: mark("first-visible-five-recommendations") === null
+          ? null : Math.round(mark("first-visible-five-recommendations")),
         searchStartMs: mark("search-start"),
         fromSearchMs: mark("first-visible-five-recommendations") === null || mark("search-start") === null
           ? null : Math.round(mark("first-visible-five-recommendations") - mark("search-start")),
@@ -140,20 +142,19 @@ try {
         uciReadyMs: Math.round(mark("engine-ready") ?? NaN),
         searchStartMs: Math.round(mark("search-start") ?? NaN),
         firstPv1Ms: Math.round(mark("first-valid-line") ?? NaN),
-        firstCompleteSnapshotMs: mark("first-complete-snapshot"),
+        firstCompleteSnapshotFromPageLoadMs: mark("first-complete-snapshot") === null
+          ? null : Math.round(mark("first-complete-snapshot")),
         firstCompleteSnapshotFromSearchMs: mark("first-complete-snapshot") === null || mark("search-start") === null
           ? null : Math.round(mark("first-complete-snapshot") - mark("search-start")),
         analysisCompleteMs: mark("analysis-complete"),
-        finalDepth12FromSearchMs: mark("analysis-complete") === null || mark("search-start") === null
-          ? null : Math.round(mark("analysis-complete") - mark("search-start")),
+        finalResultFromPageLoadMs: mark("analysis-complete") === null ? null : Math.round(mark("analysis-complete")),
         finalResultFromSearchMs: mark("analysis-complete") === null || mark("search-start") === null ? null : Math.round(mark("analysis-complete") - mark("search-start")),
-        finalResultMs: mark("analysis-complete") === null || mark("search-start") === null ? null : Math.round(mark("analysis-complete") - mark("search-start")),
-        resultSource: document.querySelector("#best-eval")?.textContent || "",
+        resultSource: document.querySelector('.recommendation-item[data-rank="1"] .recommendation-eval')?.textContent || "",
         wasm,
         workerOptions: window.__repsachessBench?.options || null,
         go: window.__repsachessBench?.go || null,
         status: document.querySelector("#eval-state")?.textContent || "",
-        best: document.querySelector("#best-move")?.textContent || "",
+        best: document.querySelector('.recommendation-item[data-rank="1"] .recommendation-move')?.textContent || "",
         recommendations: [...document.querySelectorAll(".recommendation-item[data-rank]")].map((element) => ({
           rank: Number(element.getAttribute("data-rank")),
           uci: element.getAttribute("data-uci"),

@@ -17,11 +17,12 @@ import { UciEngine } from "./uciEngine.js";
 import { AnalysisController, retainStrongerSnapshot } from "./analysisController.js";
 import { ProgressiveAnalysisRunner, ANALYSIS_DEPTH_BOUNDARIES } from "./depthAnalysisRunner.js";
 import { ANALYSIS_TARGET_DEPTH, ANALYSIS_RECOMMENDATION_COUNT, createAnalysisConfig } from "./analysisConfig.js";
-import { analysisWaitState, missingBestEvaluationText, shouldApplyEngineReadyProgress } from "./analysisStatus.js";
+import { analysisWaitState, shouldApplyEngineReadyProgress } from "./analysisStatus.js";
 import { activatePwaUpdate, androidVersionFromUserAgent, inspectAndroidApkUpdate, inspectPwaUpdate } from "./pwaUpdates.js";
 import { eraseEditorPiece, moveEditorPiece, placeEditorPiece, rememberEditorChange, restoreEditorHistory, setEditorTurn } from "./editor.js";
-import { capturePlayedMoveEvaluation, evaluationForCurrentPosition, evaluationStatusText, terminalPositionEvaluation } from "./postMoveEvaluation.js";
+import { capturePlayedMoveEvaluation, evaluationForCurrentPosition, evaluationStatusText, retainCompatiblePlayedMoveEvaluation, terminalPositionEvaluation } from "./postMoveEvaluation.js";
 import { principalVariationText as formatPrincipalVariationText } from "./pvDisplay.js";
+import { recommendationDomMatchesResult } from "./recommendationDom.js";
 import "./style.css";
 
 const PIECE_ASSET_BASE = import.meta.env.BASE_URL + "pieces/cburnett/";
@@ -78,7 +79,6 @@ let state = {
   finalResult: null,
   latestPublishedSnapshot: null,
   displayedDepthFloor: 0,
-  objectiveBest: null,
   renderDeferred: false,
   engineStatus: "Загрузка Stockfish",
   resultPositionId: null,
@@ -163,7 +163,6 @@ function prepareResultPosition(fen) {
     state.analysisController = null;
     state.finalResult = null;
     state.latestPublishedSnapshot = null;
-    state.objectiveBest = null;
   }
   return positionId;
 }
@@ -175,10 +174,6 @@ function displayResult() {
   if (state.latestPublishedSnapshot?.positionId === positionId) return state.latestPublishedSnapshot;
   if (state.finalResult?.positionId === positionId) return state.finalResult;
   return null;
-}
-
-function applyDisplayedSnapshot(snapshot) {
-  state.objectiveBest = snapshot?.objectiveBest || null;
 }
 
 function acceptCandidateSnapshot(lines, fen, expectedPvs, analysisId, { allowPartial = false } = {}) {
@@ -207,9 +202,6 @@ function publishFinalResult(reason = "target-reached") {
   if (result.objectiveDepth >= state.displayedDepthFloor) {
     state.displayedDepthFloor = 0;
     state.latestPublishedSnapshot = result;
-    applyDisplayedSnapshot(result);
-  } else {
-    applyDisplayedSnapshot(displayResult());
   }
   return true;
 }
@@ -239,10 +231,8 @@ function toggleAnalysisPause() {
   if (hasRetained) {
     state.finalResult = Object.freeze({ ...retained, complete: false, partial: true, reason: "manual-stop" });
     state.latestPublishedSnapshot = state.finalResult;
-    applyDisplayedSnapshot(state.finalResult);
   } else {
     state.finalResult = null;
-    state.objectiveBest = null;
     state.engineStatus = "Остановлено до первого полного согласованного результата";
   }
   state.engineStatus = hasRetained ? "Остановлено" : "Остановлено до первого полного согласованного результата";
@@ -512,7 +502,6 @@ function engineWaitingMarkup(result = displayResult(), view = currentAnalysisWai
 function renderEngineViews() {
   const result = displayResult();
   const waitState = currentAnalysisWaitState(result);
-  applyDisplayedSnapshot(result);
 
   let game;
   try { game = new Chess(analysisFen()); } catch { game = currentGame(); }
@@ -581,9 +570,21 @@ function renderEngineViews() {
     editorError.classList.toggle("hidden", !state.editor.error);
   }
   attachHandlers();
+  let positionId = null;
+  try { positionId = canonicalPositionId(currentFen()); } catch { /* Invalid/editor positions have no published main-board set. */ }
   const expectedRecommendationCount = Math.min(ANALYSIS_RECOMMENDATION_COUNT, legalMoveCount(currentFen()));
-  if (result?.rankingComplete && result.rankingComparable !== false &&
-      (result.rankedCandidates?.length || 0) === expectedRecommendationCount && expectedRecommendationCount > 0) {
+  const cardElements = [...rootElement.querySelectorAll("#recommendations-slot .recommendation-item[data-rank]")];
+  const arrowElements = [...rootElement.querySelectorAll(".board-grid:not(.editor-board) .arrow-overlay .move-arrow[class*='arrow-rank-']")];
+  const cards = cardElements.map((element) => ({
+    rank: element.dataset.rank,
+    multipvRank: element.dataset.multipvRank,
+    uci: element.dataset.uci
+  }));
+  const arrows = arrowElements.map((element) => ({
+    rank: [...element.classList].map((name) => name.match(/^arrow-rank-(\d+)$/)?.[1]).find(Boolean),
+    uci: element.dataset.uci
+  }));
+  if (state.modal !== "editor" && recommendationDomMatchesResult({ result, positionId, expectedCount: expectedRecommendationCount, cards, arrows })) {
     markStartupOnce("first-visible-five-recommendations");
   }
 }
@@ -718,7 +719,6 @@ function render() {
   if (state.modal === "editor" && syncEditorDom()) return;
   const result = displayResult();
   const waitState = currentAnalysisWaitState(result);
-  applyDisplayedSnapshot(result);
   const game = currentGame();
   const sourceTurn = currentGame().turn();
   const displayedTurn = game.turn();
@@ -804,7 +804,6 @@ function renderThenAnalyze({ force = false } = {}) {
   } catch (error) {
     state.resultPositionId = null;
     state.engineStatus = "Позиция не поддерживается движком";
-    state.objectiveBest = null;
     state.analysisController = null;
     state.finalResult = null;
     render();
@@ -847,7 +846,6 @@ function analyzeCurrent() {
     state.analysisController = null;
     state.finalResult = null;
     state.latestPublishedSnapshot = null;
-    state.objectiveBest = null;
     state.engineStatus = "Позиция не поддерживается движком";
     renderEngineViews();
     showToast(error.message || "Позиция не поддерживается движком.");
@@ -858,14 +856,11 @@ function analyzeCurrent() {
   if (state.latestPublishedSnapshot && state.latestPublishedSnapshot.configKey !== configKey) {
     state.latestPublishedSnapshot = null;
     state.finalResult = null;
-    applyDisplayedSnapshot(null);
   }
   state.finalResult = null;
   const retainedSnapshot = state.latestPublishedSnapshot?.positionId === positionId && state.latestPublishedSnapshot.configKey === configKey
     ? state.latestPublishedSnapshot : null;
   state.displayedDepthFloor = retainedSnapshot?.objectiveDepth || 0;
-  applyDisplayedSnapshot(retainedSnapshot);
-  state.objectiveBest = state.objectiveBest || null;
   state.analysisController = new AnalysisController({
     analysisId,
     fen,
@@ -885,7 +880,6 @@ function analyzeCurrent() {
     state.latestPublishedSnapshot = null;
     state.finalResult = null;
     state.resultPositionId = positionId;
-    state.objectiveBest = null;
     state.finalResult = null;
     state.engineStatus = outcomeStatus(outcome);
     renderEngineViews();
@@ -937,14 +931,12 @@ function analyzeCurrent() {
             rankingComparable: snapshot.rankingComparable, rankingCount: snapshot.rankingCount,
             rankingPoolSize: snapshot.rankingPoolSize });
           state.latestPublishedSnapshot = state.finalResult;
-          applyDisplayedSnapshot(state.finalResult);
           state.engineStatus = "Анализ завершён · Stockfish 19 Full · " + ANALYSIS_TARGET_DEPTH + " ply";
         } else {
           const displayed = retainStrongerSnapshot(state.latestPublishedSnapshot, snapshot, state.displayedDepthFloor);
           if (displayed === snapshot) {
             state.latestPublishedSnapshot = snapshot;
             state.displayedDepthFloor = depth;
-            applyDisplayedSnapshot(snapshot);
           }
           state.engineStatus = "Stockfish 19 Full · согласованный снимок " + depth + "/" + ANALYSIS_TARGET_DEPTH + " ply";
         }
@@ -973,10 +965,8 @@ function analyzeCurrent() {
             state.finalResult = Object.freeze({ ...retained, complete: false, partial: true,
               targetReached: false, reason: "incomplete-ranking", attemptedDepth: depth });
             state.latestPublishedSnapshot = state.finalResult;
-            applyDisplayedSnapshot(state.finalResult);
           } else {
             state.finalResult = null;
-            state.objectiveBest = null;
           }
           const retainedStatus = rankingComparable === false
             ? "Финальный рейтинг Stockfish несопоставим · сохранён последний полный результат"
@@ -1002,12 +992,10 @@ function analyzeCurrent() {
           ? state.latestPublishedSnapshot : null;
         if (!retained) {
           state.finalResult = null;
-          state.objectiveBest = null;
         } else {
           state.finalResult = Object.freeze({ ...retained, complete: false, partial: true, targetReached: false,
             reason: "hard-timeout", rootCandidates: Object.freeze([...(retained.rootCandidates || [])]) });
           state.latestPublishedSnapshot = state.finalResult;
-          applyDisplayedSnapshot(state.finalResult);
         }
         state.engineStatus = detail.phase === "sequence"
           ? retained ? "Общий предел времени анализа достигнут · показан последний полный согласованный набор"
@@ -1144,7 +1132,7 @@ function addMove(from, to, promotion = "q") {
     child = createNode(game.fen(), state.current, move);
     state.current.children.push(child);
   }
-  child.postMoveEvaluation = postMoveEvaluation;
+  child.postMoveEvaluation = retainCompatiblePlayedMoveEvaluation(child, postMoveEvaluation, game.fen(), currentAnalysisConfig());
   state.current = child;
   state.selectedSquare = null;
   state.pendingPromotion = null;

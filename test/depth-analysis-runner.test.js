@@ -166,6 +166,25 @@ test("incomplete root boundaries retain the last coherent publication and contin
   assert.equal(incomplete[0].previous.objectiveDepth, 2);
 });
 
+test("the total sequence deadline stops a stalled search and preserves the last coherent snapshot", async () => {
+  const engine = new FakeEngine();
+  let resolveTimeout;
+  const timeoutPromise = new Promise((resolve) => { resolveTimeout = resolve; });
+  const runner = new ProgressiveAnalysisRunner({ engine, analysisTimeoutMs: 100,
+    onTimeout: (message, detail) => resolveTimeout({ message, detail }) });
+  runner.start({ fen: START, depths: [2, 4] });
+  engine.complete(0, rootLines(2));
+  for (let index = 0; index < UCIS.length; index += 1) {
+    engine.complete(index + 1, [childLine(engine.calls[index + 1].job.fen, 2)]);
+  }
+  const timeout = await timeoutPromise;
+  assert.equal(engine.calls.length, 7, "depth 2 was published and the runner is stalled in the next root search");
+  assert.equal(engine.stopped, 1, "the global deadline stops the engine instead of allowing an unbounded sequence");
+  assert.equal(timeout.detail.phase, "sequence");
+  assert.equal(timeout.detail.previous.objectiveDepth, 2, "the last coherent completed boundary survives the sequence timeout");
+  assert.match(timeout.message, /общий предел времени/i);
+});
+
 test("exact child-position evaluation cache avoids repeating the child Stockfish search", () => {
   const cache = new Map();
   const firstEngine = new FakeEngine();
